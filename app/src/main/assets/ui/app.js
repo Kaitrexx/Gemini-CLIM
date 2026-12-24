@@ -1115,6 +1115,12 @@ function closeQuickMenu() {
 
 function bindEvents() {
   el.promptInput.addEventListener('input', autoResizeInput);
+  el.promptInput.addEventListener('focus', () => {
+    setTimeout(scrollToBottom, 180);
+  });
+  window.addEventListener('resize', () => {
+    scrollToBottom();
+  });
   el.promptInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();

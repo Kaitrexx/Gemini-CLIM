@@ -1,28 +1,17 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:height="108dp"
     android:width="108dp"
+    android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Keep in sync with non-adaptive ic_launcher.xml -->
+    <!-- Gemini CLIM 4-point star logo -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M34,38
-                          h6
-                          l12,16
-                          l-12,16
-                          h-6
-                          l12,-16
-                          "
-        />
+        android:fillColor="#60A5FA"
+        android:pathData="M54.0,26.7 C56.2,41.8 66.2,51.8 81.3,54.0 C66.2,56.2 56.2,66.2 54.0,81.3 C51.8,66.2 41.8,56.2 26.7,54.0 C41.8,51.8 51.8,41.8 54.0,26.7 Z" />
 
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M56,66
-                          h18
-                          v4
-                          h-18
-                          "
-        />
+        android:fillColor="#C4B5FD"
+        android:fillAlpha="0.65"
+        android:pathData="M54.0,37.2 C55.4,46.4 61.6,52.6 70.8,54.0 C61.6,55.4 55.4,61.6 54.0,70.8 C52.6,61.6 46.4,55.4 37.2,54.0 C46.4,52.6 52.6,46.4 54.0,37.2 Z" />
 
 </vector>

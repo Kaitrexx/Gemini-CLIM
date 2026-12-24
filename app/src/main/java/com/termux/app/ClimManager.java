@@ -4,10 +4,13 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.res.AssetManager;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -37,6 +40,12 @@ public class ClimManager {
     private WebView webView;
     private Button returnToUiBtn;
 
+    private int lastPadLeft = -1;
+    private int lastPadTop = -1;
+    private int lastPadRight = -1;
+    private int lastPadBottom = -1;
+    private ViewTreeObserver.OnGlobalLayoutListener globalLayoutListener;
+
     public ClimManager(Activity activity) {
         this.activity = activity;
     }
@@ -63,7 +72,6 @@ public class ClimManager {
             File bashrc = new File(homeDir, ".bashrc");
             String bashrcContent = readTextFile(bashrc);
             if (!bashrcContent.contains("Gemini CLIM Auto-Start v2")) {
-                // Remove older v1 hook if present
                 int oldIdx = bashrcContent.indexOf("# Gemini CLIM Auto-Start");
                 if (oldIdx != -1) {
                     bashrcContent = bashrcContent.substring(0, oldIdx).trim() + "\n";
@@ -123,11 +131,98 @@ public class ClimManager {
             while ((read = in.read(buffer)) != -1) {
                 bos.write(buffer, 0, read);
             }
-            // Normalize CRLF -> LF so bash never fails with bad interpreter
             String text = new String(bos.toByteArray(), StandardCharsets.UTF_8)
                     .replace("\r\n", "\n")
                     .replace("\r", "\n");
             writeTextFile(outFile, text);
+        }
+    }
+
+    private int getStatusBarHeightFallback() {
+        int resId = activity.getResources().getIdentifier("status_bar_height", "dimen", "android");
+        return resId > 0 ? activity.getResources().getDimensionPixelSize(resId) : 0;
+    }
+
+    private void updateSafeInsets() {
+        if (climContainer == null) return;
+        View decorView = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
+        if (decorView == null) return;
+
+        int insetLeft = 0;
+        int insetTop = 0;
+        int insetRight = 0;
+        int insetBottom = 0;
+
+        // Read directly from DecorView so TermuxActivityRootView (fitsSystemWindows) cannot swallow insets
+        WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(decorView);
+        if (rootInsets != null) {
+            Insets topAndCutout = rootInsets.getInsets(
+                    WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            Insets navAndIme = rootInsets.getInsets(
+                    WindowInsetsCompat.Type.navigationBars() | WindowInsetsCompat.Type.ime()
+            );
+            insetLeft = Math.max(topAndCutout.left, navAndIme.left);
+            insetTop = topAndCutout.top;
+            insetRight = Math.max(topAndCutout.right, navAndIme.right);
+            insetBottom = navAndIme.bottom;
+        }
+
+        if (insetTop <= 0) {
+            insetTop = getStatusBarHeightFallback();
+        }
+
+        int padLeft = insetLeft;
+        int padTop = insetTop;
+        int padRight = insetRight;
+        int padBottom = insetBottom;
+
+        // Measure visible display frame for 100% reliable keyboard + notch adjustment on Xiaomi/Samsung
+        if (climContainer.getHeight() > 0 && decorView.getHeight() > 0) {
+            int[] containerLoc = new int[2];
+            climContainer.getLocationOnScreen(containerLoc);
+            int containerTop = containerLoc[1];
+            int containerBottom = containerTop + climContainer.getHeight();
+
+            int[] decorLoc = new int[2];
+            decorView.getLocationOnScreen(decorLoc);
+            int decorBottom = decorLoc[1] + decorView.getHeight();
+
+            // Prevent double top padding if content view already starts below status bar
+            padTop = Math.max(0, insetTop - containerTop);
+
+            Rect visibleFrame = new Rect();
+            decorView.getWindowVisibleDisplayFrame(visibleFrame);
+
+            int coveredByFrame = Math.max(0, containerBottom - visibleFrame.bottom);
+            int alreadyAboveDecorBottom = Math.max(0, decorBottom - containerBottom);
+            int coveredByInsets = Math.max(0, insetBottom - alreadyAboveDecorBottom);
+            padBottom = Math.max(coveredByFrame, coveredByInsets);
+        }
+
+        if (padLeft != lastPadLeft || padTop != lastPadTop || padRight != lastPadRight || padBottom != lastPadBottom) {
+            boolean keyboardOpened = lastPadBottom >= 0 && padBottom > lastPadBottom + 100;
+            lastPadLeft = padLeft;
+            lastPadTop = padTop;
+            lastPadRight = padRight;
+            lastPadBottom = padBottom;
+
+            climContainer.setPadding(padLeft, padTop, padRight, padBottom);
+
+            if (returnToUiBtn != null && returnToUiBtn.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams btnParams = (FrameLayout.LayoutParams) returnToUiBtn.getLayoutParams();
+                int targetTopMargin = Math.max(padTop + 16, 48);
+                if (btnParams.topMargin != targetTopMargin) {
+                    btnParams.topMargin = targetTopMargin;
+                    returnToUiBtn.setLayoutParams(btnParams);
+                }
+            }
+
+            if (keyboardOpened && webView != null) {
+                webView.post(() -> webView.evaluateJavascript(
+                        "window.dispatchEvent(new Event('resize'));", null
+                ));
+            }
         }
     }
 
@@ -136,9 +231,14 @@ public class ClimManager {
         ViewGroup root = activity.findViewById(android.R.id.content);
         if (root == null) return;
 
-        // 1. Fullscreen container with status bar & keyboard inset handling
+        if (activity.getWindow() != null) {
+            activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+
+        // 1. Fullscreen container with status bar, notch & keyboard inset handling
         climContainer = new FrameLayout(activity);
         climContainer.setBackgroundColor(Color.parseColor("#06070A"));
+        climContainer.setPadding(0, getStatusBarHeightFallback(), 0, 0);
 
         webView = new WebView(activity);
         webView.setBackgroundColor(Color.parseColor("#06070A"));
@@ -163,14 +263,6 @@ public class ClimManager {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
-
-        ViewCompat.setOnApplyWindowInsetsListener(climContainer, (v, windowInsets) -> {
-            Insets insets = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime()
-            );
-            v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
-            return windowInsets;
-        });
 
         root.addView(climContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -197,11 +289,37 @@ public class ClimManager {
                 ViewGroup.LayoutParams.WRAP_CONTENT
         );
         btnParams.gravity = Gravity.TOP | Gravity.END;
-        btnParams.setMargins(0, 110, 28, 0);
+        btnParams.setMargins(0, getStatusBarHeightFallback() + 16, 28, 0);
         root.addView(returnToUiBtn, btnParams);
 
+        // Listen for both global layout (keyboard resize) and window insets
+        View decorView = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
+        if (decorView != null) {
+            globalLayoutListener = this::updateSafeInsets;
+            decorView.getViewTreeObserver().addOnGlobalLayoutListener(globalLayoutListener);
+
+            climContainer.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(View v) {
+                    v.post(ClimManager.this::updateSafeInsets);
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(View v) {
+                    if (decorView.getViewTreeObserver().isAlive() && globalLayoutListener != null) {
+                        decorView.getViewTreeObserver().removeOnGlobalLayoutListener(globalLayoutListener);
+                    }
+                }
+            });
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(climContainer, (v, windowInsets) -> {
+            v.post(this::updateSafeInsets);
+            return windowInsets;
+        });
+
         climContainer.bringToFront();
-        ViewCompat.requestApplyInsets(climContainer);
+        climContainer.post(this::updateSafeInsets);
         webView.requestFocus();
     }
 
@@ -220,6 +338,7 @@ public class ClimManager {
             if (climContainer != null) {
                 climContainer.setVisibility(View.VISIBLE);
                 climContainer.bringToFront();
+                climContainer.post(this::updateSafeInsets);
             }
             if (returnToUiBtn != null) returnToUiBtn.setVisibility(View.GONE);
             if (webView != null) webView.requestFocus();
