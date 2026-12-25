@@ -83,13 +83,14 @@ if [ ! -f "$MARKER" ] || ! node -v >/dev/null 2>&1 || ! command -v gemini >/dev/
     CURRENT_STEP="apt_upgrade"
     write_status "apt_update" 32 "Sistem kitabxanaları yenilənir..." ""
     echo "[Gemini CLIM] apt-get upgrade..."
-    apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
+    apt-get dist-upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
 
     if ! node -v >/dev/null 2>&1; then
         CURRENT_STEP="install_node"
         write_status "install_node" 55 "Node.js LTS və alətlər quraşdırılır..." ""
         echo "[Gemini CLIM] Node.js LTS quraşdırılır..."
-        apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts
+        apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" openssl nodejs-lts
+        node -v
         apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" ripgrep || true
     fi
 
