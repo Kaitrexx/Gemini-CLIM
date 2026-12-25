@@ -61,11 +61,30 @@ on_error() {
 }
 trap on_error ERR
 
-# Eyni anda iki prosesin işə düşməsinin qarşısını al (pgrep tələb etmir)
+# Atomik kilid: eyni anda iki setup.sh prosesinin yarışmasının qarşısını al
+LOCK_DIR="$BACKEND_DIR/setup.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    LOCK_PID=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+    if [ -n "$LOCK_PID" ] && kill -0 "$LOCK_PID" 2>/dev/null; then
+        exit 0
+    fi
+    rm -rf "$LOCK_DIR"
+    mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+fi
+echo $$ > "$LOCK_DIR/pid"
+cleanup_lock() { rm -rf "$LOCK_DIR"; }
+trap cleanup_lock EXIT
+
+# Əgər əvvəlki quraşdırma/köhnə APK-dan bridge.js qalıbsa, port 3000 toqquşmasın
 if [ -f "$PID_FILE" ]; then
     OLD_PID=$(cat "$PID_FILE" 2>/dev/null || true)
-    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-        exit 0
+    if [ -n "$OLD_PID" ] && [ "$OLD_PID" != "$$" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+        # Köhnə bridge.js hələ işləyirsə və setup bitibsə, yenidən başlatmağa ehtiyac yoxdur
+        if [ -f "$MARKER" ] && [ -f "$BACKEND_DIR/bridge.js" ] && [ "$BACKEND_DIR/bridge.js" -ot "$PID_FILE" ]; then
+            exit 0
+        fi
+        kill "$OLD_PID" 2>/dev/null || true
+        sleep 0.4
     fi
 fi
 echo $$ > "$PID_FILE"
@@ -116,5 +135,14 @@ fi
 CURRENT_STEP="starting_bridge"
 write_status "starting_bridge" 92 "Arxa plan körpüsü işə salınır..." ""
 echo "[Gemini CLIM] Bridge server işə düşür..."
-trap - ERR
+
+# Köhnə bridge.js prosesləri varsa təmizlə (EADDRINUSE qarşısını al)
+if command -v pkill >/dev/null 2>&1; then
+    pkill -f "clim-backend/bridge.js" 2>/dev/null || true
+    sleep 0.3
+fi
+
+rm -rf "$LOCK_DIR"
+trap - ERR EXIT
+echo $$ > "$PID_FILE"
 exec node "$BACKEND_DIR/bridge.js"

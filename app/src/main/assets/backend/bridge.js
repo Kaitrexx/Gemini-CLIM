@@ -750,6 +750,16 @@ const server = http.createServer(async (req, res) => {
     }
 });
 
+server.on('error', (err) => {
+    if (err && err.code === 'EADDRINUSE') {
+        writeReadyStatus();
+        console.log(`[Gemini CLIM] Port ${PORT} artıq aktivdir, mövcud körpü istifadə olunur.`);
+        process.exit(0);
+    }
+    console.error('[Gemini CLIM] Bridge server xətası:', err);
+    process.exit(1);
+});
+
 server.listen(PORT, '127.0.0.1', () => {
     writeReadyStatus();
     console.log(`[Gemini CLIM] Bridge server http://127.0.0.1:${PORT} ünvanında hazırdır.`);
