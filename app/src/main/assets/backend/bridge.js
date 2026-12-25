@@ -210,48 +210,32 @@ function stopActiveAuthProc() {
 }
 
 function extractGoogleAuthUrl(text) {
-    const clean = stripAnsi(text);
-    const match = clean.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/);
-    if (!match) return null;
-    return match[0].replace(/[.,;)\]]+$/, '');
-}
+    const clean = stripAnsi(text).replace(/\r/g, '');
+    // Capture full URL even if terminal wrapped it across lines
+    const idx = clean.indexOf('https://accounts.google.com/');
+    if (idx === -1) return null;
 
-function ensureBrowserCaptureShim() {
-    const shimDir = path.join(BACKEND_DIR, 'bin');
-    const urlFile = path.join(BACKEND_DIR, 'oauth_url.txt');
-    ensureDir(shimDir);
-    try {
-        if (fs.existsSync(urlFile)) fs.unlinkSync(urlFile);
-    } catch {
-        // ignore
-    }
-
-    const scriptContent =
-        `#!${PREFIX_DIR}/bin/bash\n` +
-        `for arg in "$@"; do\n` +
-        `  case "$arg" in\n` +
-        `    http://*|https://*)\n` +
-        `      printf '%s\n' "$arg" > "${urlFile}"\n` +
-        `      printf 'CLIM_OAUTH_URL:%s\n' "$arg"\n` +
-        `      exit 0\n` +
-        `      ;;\n` +
-        `  esac\n` +
-        `done\n` +
-        `exit 0\n`;
-
-    const captureScript = path.join(shimDir, 'xdg-open');
-    fs.writeFileSync(captureScript, scriptContent, { mode: 0o755 });
-
-    for (const alias of ['termux-open-url', 'x-www-browser', 'google-chrome', 'chromium', 'firefox']) {
-        const aliasPath = path.join(shimDir, alias);
-        try {
-            fs.writeFileSync(aliasPath, scriptContent, { mode: 0o755 });
-        } catch {
-            // ignore
+    const slice = clean.slice(idx);
+    const lines = slice.split('\n');
+    let url = lines[0].trim();
+    // If wrapped mid-URL (continuation lines look like query params/tokens with no spaces)
+    for (let i = 1; i < lines.length && i < 8; i++) {
+        const nextLine = lines[i].trim();
+        if (!nextLine) break;
+        if (/\s/.test(nextLine)) break;
+        if (/^(Enter|Waiting|Please|Paste|Press|Code)/i.test(nextLine)) break;
+        if (/^[A-Za-z0-9%_=&./:+~-]+$/.test(nextLine)) {
+            url += nextLine;
+        } else {
+            break;
         }
     }
-
-    return { shimDir, captureScript, urlFile };
+    const match = url.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/);
+    if (!match) return null;
+    const candidate = match[0].replace(/[.,;)\]]+$/, '');
+    // Make sure essential OAuth params have arrived before returning
+    if (!candidate.includes('client_id=') && candidate.length < 80) return null;
+    return candidate;
 }
 
 function startGoogleOAuth() {
@@ -269,92 +253,96 @@ function startGoogleOAuth() {
         stopActiveAuthProc();
         updateGeminiSettingsAuthType('oauth-personal');
 
-        const { shimDir, captureScript, urlFile } = ensureBrowserCaptureShim();
-
         const env = buildCliEnv({
-            DISPLAY: ':0',
-            BROWSER: captureScript,
+            NO_BROWSER: 'true',
+            COLUMNS: '400',
+            LINES: '40',
             TERM: 'xterm-256color'
         });
-        env.PATH = `${shimDir}:${env.PATH || ''}`;
         delete env.GEMINI_API_KEY;
-        delete env.NO_BROWSER;
-        delete env.SSH_CONNECTION;
-        delete env.SSH_CLIENT;
-        delete env.SSH_TTY;
         delete env.CI;
 
-        console.log('[Gemini CLIM] Google OAuth başladılır (browser capture shim)...');
-        const child = spawn('gemini', ['--debug', '-p', 'ping'], {
-            cwd: HOME_DIR,
-            env,
-            stdio: ['pipe', 'pipe', 'pipe']
-        });
+        // Gemini CLI requires an interactive TTY (PTY) for manual/OAuth login on Android
+        const scriptBin = path.join(PREFIX_DIR, 'bin', 'script');
+        const hasScript = fs.existsSync(scriptBin);
+
+        console.log('[Gemini CLIM] Google OAuth (interactive PTY) başladılır, script:', hasScript);
+        const child = hasScript
+            ? spawn(scriptBin, ['-qefc', 'stty cols 400 rows 40 2>/dev/null; exec gemini --debug', '/dev/null'], {
+                cwd: HOME_DIR,
+                env,
+                stdio: ['pipe', 'pipe', 'pipe']
+            })
+            : spawn('gemini', ['--debug'], {
+                cwd: HOME_DIR,
+                env,
+                stdio: ['pipe', 'pipe', 'pipe']
+            });
 
         activeAuthProc = child;
         activeAuthUrl = null;
-        activeAuthNeedsCode = false;
+        activeAuthNeedsCode = true;
         activeAuthLog = '';
 
         let settled = false;
-        let urlWatcher = null;
+        let urlFlushTimer = null;
+        let autoSelectedMenu = false;
+
         const finish = (payload) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            if (urlWatcher) {
-                clearInterval(urlWatcher);
-                urlWatcher = null;
+            if (urlFlushTimer) {
+                clearTimeout(urlFlushTimer);
+                urlFlushTimer = null;
             }
             resolve(payload);
         };
 
-        const acceptUrl = (rawUrl) => {
-            if (!rawUrl || activeAuthUrl) return;
-            const cleaned = String(rawUrl).trim().replace(/[.,;)\]]+$/, '');
-            if (!/^https:\/\/accounts\.google\.com\//.test(cleaned)) return;
-            activeAuthUrl = cleaned;
-            console.log('[Gemini CLIM] Google OAuth linki tutuldu.');
-            finish({
-                ok: true,
-                authenticated: false,
-                authUrl: activeAuthUrl,
-                needsCode: activeAuthNeedsCode,
-                status: 'pending'
-            });
-        };
-
-        urlWatcher = setInterval(() => {
-            try {
-                if (fs.existsSync(urlFile)) {
-                    const captured = fs.readFileSync(urlFile, 'utf8').trim();
-                    if (captured) acceptUrl(captured);
-                }
-            } catch {
-                // ignore
+        const tryEmitCapturedUrl = () => {
+            const foundUrl = extractGoogleAuthUrl(activeAuthLog);
+            if (foundUrl && !activeAuthUrl) {
+                activeAuthUrl = foundUrl;
+                console.log('[Gemini CLIM] Google OAuth linki tutuldu (uzunluq:', activeAuthUrl.length, ')');
+                finish({
+                    ok: true,
+                    authenticated: false,
+                    authUrl: activeAuthUrl,
+                    needsCode: activeAuthNeedsCode,
+                    status: 'pending'
+                });
             }
-        }, 250);
+        };
 
         const handleChunk = (chunk) => {
             const text = stripAnsi(chunk.toString());
             activeAuthLog += text;
-            if (activeAuthLog.length > 20000) {
-                activeAuthLog = activeAuthLog.slice(-20000);
+            if (activeAuthLog.length > 24000) {
+                activeAuthLog = activeAuthLog.slice(-24000);
             }
 
             if (/enter\s+(the\s+)?authorization\s+code|paste\s+(the\s+)?code/i.test(text)) {
                 activeAuthNeedsCode = true;
             }
 
-            const markerMatch = text.match(/CLIM_OAUTH_URL:(https:\/\/[^\s]+)/);
-            if (markerMatch && markerMatch[1]) {
-                acceptUrl(markerMatch[1]);
-                return;
+            // If Gemini CLI shows the interactive auth menu ("Login with Google"), auto-press Enter once
+            if (!autoSelectedMenu && !activeAuthUrl && /login\s+with\s+google|get\s+started/i.test(activeAuthLog) && !activeAuthLog.includes('https://accounts.google.com/')) {
+                autoSelectedMenu = true;
+                setTimeout(() => {
+                    try {
+                        if (activeAuthProc === child && !activeAuthUrl && child.stdin && !child.stdin.destroyed) {
+                            child.stdin.write('\r');
+                        }
+                    } catch {
+                        // ignore
+                    }
+                }, 600);
             }
 
-            const foundUrl = extractGoogleAuthUrl(activeAuthLog);
-            if (foundUrl) {
-                acceptUrl(foundUrl);
+            if (activeAuthLog.includes('https://accounts.google.com/') && !activeAuthUrl) {
+                // Wait 450ms so any remaining URL chunks finish arriving
+                if (urlFlushTimer) clearTimeout(urlFlushTimer);
+                urlFlushTimer = setTimeout(tryEmitCapturedUrl, 450);
             }
         };
 
@@ -395,6 +383,8 @@ function startGoogleOAuth() {
         });
 
         const timer = setTimeout(() => {
+            tryEmitCapturedUrl();
+            if (settled) return;
             const st = getAuthStatus();
             if (st.authenticated) {
                 return finish({
@@ -402,15 +392,6 @@ function startGoogleOAuth() {
                     authenticated: true,
                     method: st.method,
                     account: st.account
-                });
-            }
-            if (activeAuthUrl) {
-                return finish({
-                    ok: true,
-                    authenticated: false,
-                    authUrl: activeAuthUrl,
-                    needsCode: activeAuthNeedsCode,
-                    status: 'pending'
                 });
             }
             const detail = activeAuthLog.trim().slice(-320);
@@ -436,7 +417,8 @@ function submitGoogleAuthCode(code) {
         }
 
         try {
-            activeAuthProc.stdin.write(String(code).trim() + '\n');
+            // In a PTY, carriage return (\r) submits the authorization code
+            activeAuthProc.stdin.write(String(code).trim() + '\r');
         } catch (err) {
             return resolve({
                 ok: false,
@@ -458,12 +440,15 @@ function submitGoogleAuthCode(code) {
                     account: st.account
                 });
             }
-            if (checks >= 12) {
+            if (checks >= 24) {
                 clearInterval(poll);
+                const detail = activeAuthLog.trim().slice(-240);
                 return resolve({
                     ok: false,
                     authenticated: false,
-                    error: 'Kod təsdiqlənmədi. Kodu düzgün kopyaladığınızdan əmin olun.'
+                    error: detail
+                        ? `Kod təsdiqlənmədi: ${detail}`
+                        : 'Kod təsdiqlənmədi. Kodu düzgün kopyaladığınızdan əmin olun.'
                 });
             }
         }, 500);
