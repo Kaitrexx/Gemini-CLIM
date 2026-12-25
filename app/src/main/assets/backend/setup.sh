@@ -4,10 +4,12 @@ set -eo pipefail
 export PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 export PATH="$PREFIX/bin:$HOME/.npm-global/bin:$PATH"
 export DEBIAN_FRONTEND=noninteractive
+export GYP_DEFINES="android_ndk_path=''"
 
 BACKEND_DIR="$HOME/clim-backend"
 PID_FILE="$BACKEND_DIR/clim.pid"
 STATUS_FILE="$BACKEND_DIR/setup_status.json"
+LOG_FILE="$BACKEND_DIR/clim.log"
 MARKER="$HOME/.clim_setup_done"
 
 mkdir -p "$BACKEND_DIR"
@@ -39,7 +41,14 @@ CURRENT_STEP="init"
 on_error() {
     local exit_code=$?
     rm -f "$PID_FILE"
-    write_status "error" 0 "Quraşdırma zamanı xəta baş verdi ($CURRENT_STEP)." "Exit code: $exit_code. İnternet bağlantısını yoxlayıb yenidən cəhd edin."
+    local last_err=""
+    if [ -f "$LOG_FILE" ]; then
+        last_err=$(tail -n 6 "$LOG_FILE" 2>/dev/null | tr '\n' ' ' | cut -c1-260 || true)
+    fi
+    if [ -z "$last_err" ]; then
+        last_err="Exit code: $exit_code"
+    fi
+    write_status "error" 0 "Quraşdırma zamanı xəta baş verdi ($CURRENT_STEP)." "$last_err"
     exit "$exit_code"
 }
 trap on_error ERR
@@ -61,16 +70,22 @@ if [ ! -f "$MARKER" ] || ! command -v node >/dev/null 2>&1 || ! command -v gemin
 
     if ! command -v node >/dev/null 2>&1; then
         CURRENT_STEP="install_node"
-        write_status "install_node" 44 "Node.js LTS quraşdırılır..." ""
+        write_status "install_node" 44 "Node.js LTS və alətlər quraşdırılır..." ""
         echo "[Gemini CLIM] Node.js LTS quraşdırılır..."
-        pkg install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts
+        pkg install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts ripgrep
     fi
 
     if ! command -v gemini >/dev/null 2>&1; then
         CURRENT_STEP="install_cli"
         write_status "install_cli" 72 "Google Gemini CLI quraşdırılır..." ""
-        echo "[Gemini CLIM] @google/gemini-cli quraşdırılır..."
-        npm install -g @google/gemini-cli --no-audit --no-fund
+        echo "[Gemini CLIM] @google/gemini-cli quraşdırılır (--ignore-scripts)..."
+
+        # Android/Termux-da node-gyp android_ndk_path xətasının qarşısını al
+        mkdir -p "$HOME/.gyp"
+        printf "{ 'variables': { 'android_ndk_path': '' } }\n" > "$HOME/.gyp/include.gypi"
+
+        # Termux-da node-pty / tree-sitter-bash / ripgrep postinstall xətalarını aşmaq üçün --ignore-scripts
+        npm install -g @google/gemini-cli --ignore-scripts --no-audit --no-fund
     fi
 
     apt clean || true
