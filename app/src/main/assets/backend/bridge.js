@@ -216,6 +216,44 @@ function extractGoogleAuthUrl(text) {
     return match[0].replace(/[.,;)\]]+$/, '');
 }
 
+function ensureBrowserCaptureShim() {
+    const shimDir = path.join(BACKEND_DIR, 'bin');
+    const urlFile = path.join(BACKEND_DIR, 'oauth_url.txt');
+    ensureDir(shimDir);
+    try {
+        if (fs.existsSync(urlFile)) fs.unlinkSync(urlFile);
+    } catch {
+        // ignore
+    }
+
+    const scriptContent =
+        `#!${PREFIX_DIR}/bin/bash\n` +
+        `for arg in "$@"; do\n` +
+        `  case "$arg" in\n` +
+        `    http://*|https://*)\n` +
+        `      printf '%s\n' "$arg" > "${urlFile}"\n` +
+        `      printf 'CLIM_OAUTH_URL:%s\n' "$arg"\n` +
+        `      exit 0\n` +
+        `      ;;\n` +
+        `  esac\n` +
+        `done\n` +
+        `exit 0\n`;
+
+    const captureScript = path.join(shimDir, 'xdg-open');
+    fs.writeFileSync(captureScript, scriptContent, { mode: 0o755 });
+
+    for (const alias of ['termux-open-url', 'x-www-browser', 'google-chrome', 'chromium', 'firefox']) {
+        const aliasPath = path.join(shimDir, alias);
+        try {
+            fs.writeFileSync(aliasPath, scriptContent, { mode: 0o755 });
+        } catch {
+            // ignore
+        }
+    }
+
+    return { shimDir, captureScript, urlFile };
+}
+
 function startGoogleOAuth() {
     return new Promise((resolve) => {
         const current = getAuthStatus();
@@ -231,14 +269,23 @@ function startGoogleOAuth() {
         stopActiveAuthProc();
         updateGeminiSettingsAuthType('oauth-personal');
 
+        const { shimDir, captureScript, urlFile } = ensureBrowserCaptureShim();
+
         const env = buildCliEnv({
-            BROWSER: 'echo',
-            NO_BROWSER: 'true',
+            DISPLAY: ':0',
+            BROWSER: captureScript,
             TERM: 'xterm-256color'
         });
+        env.PATH = `${shimDir}:${env.PATH || ''}`;
         delete env.GEMINI_API_KEY;
+        delete env.NO_BROWSER;
+        delete env.SSH_CONNECTION;
+        delete env.SSH_CLIENT;
+        delete env.SSH_TTY;
+        delete env.CI;
 
-        const child = spawn('gemini', ['-p', 'ping'], {
+        console.log('[Gemini CLIM] Google OAuth başladılır (browser capture shim)...');
+        const child = spawn('gemini', ['--debug', '-p', 'ping'], {
             cwd: HOME_DIR,
             env,
             stdio: ['pipe', 'pipe', 'pipe']
@@ -250,34 +297,64 @@ function startGoogleOAuth() {
         activeAuthLog = '';
 
         let settled = false;
+        let urlWatcher = null;
         const finish = (payload) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            if (urlWatcher) {
+                clearInterval(urlWatcher);
+                urlWatcher = null;
+            }
             resolve(payload);
         };
+
+        const acceptUrl = (rawUrl) => {
+            if (!rawUrl || activeAuthUrl) return;
+            const cleaned = String(rawUrl).trim().replace(/[.,;)\]]+$/, '');
+            if (!/^https:\/\/accounts\.google\.com\//.test(cleaned)) return;
+            activeAuthUrl = cleaned;
+            console.log('[Gemini CLIM] Google OAuth linki tutuldu.');
+            finish({
+                ok: true,
+                authenticated: false,
+                authUrl: activeAuthUrl,
+                needsCode: activeAuthNeedsCode,
+                status: 'pending'
+            });
+        };
+
+        urlWatcher = setInterval(() => {
+            try {
+                if (fs.existsSync(urlFile)) {
+                    const captured = fs.readFileSync(urlFile, 'utf8').trim();
+                    if (captured) acceptUrl(captured);
+                }
+            } catch {
+                // ignore
+            }
+        }, 250);
 
         const handleChunk = (chunk) => {
             const text = stripAnsi(chunk.toString());
             activeAuthLog += text;
-            if (activeAuthLog.length > 16000) {
-                activeAuthLog = activeAuthLog.slice(-16000);
+            if (activeAuthLog.length > 20000) {
+                activeAuthLog = activeAuthLog.slice(-20000);
             }
 
             if (/enter\s+(the\s+)?authorization\s+code|paste\s+(the\s+)?code/i.test(text)) {
                 activeAuthNeedsCode = true;
             }
 
+            const markerMatch = text.match(/CLIM_OAUTH_URL:(https:\/\/[^\s]+)/);
+            if (markerMatch && markerMatch[1]) {
+                acceptUrl(markerMatch[1]);
+                return;
+            }
+
             const foundUrl = extractGoogleAuthUrl(activeAuthLog);
-            if (foundUrl && !activeAuthUrl) {
-                activeAuthUrl = foundUrl;
-                finish({
-                    ok: true,
-                    authenticated: false,
-                    authUrl: activeAuthUrl,
-                    needsCode: activeAuthNeedsCode,
-                    status: 'pending'
-                });
+            if (foundUrl) {
+                acceptUrl(foundUrl);
             }
         };
 
@@ -285,6 +362,7 @@ function startGoogleOAuth() {
         child.stderr.on('data', handleChunk);
 
         child.on('error', (err) => {
+            console.error('[Gemini CLIM] OAuth spawn xətası:', err.message);
             stopActiveAuthProc();
             finish({
                 ok: false,
@@ -292,7 +370,7 @@ function startGoogleOAuth() {
             });
         });
 
-        child.on('close', () => {
+        child.on('close', (code) => {
             const st = getAuthStatus();
             if (activeAuthProc === child) {
                 activeAuthProc = null;
@@ -307,9 +385,11 @@ function startGoogleOAuth() {
                     account: st.account
                 });
             } else if (!settled) {
+                const detail = activeAuthLog.trim().slice(-400);
+                console.error('[Gemini CLIM] OAuth prosesi bağlandı, kod:', code, detail);
                 finish({
                     ok: false,
-                    error: activeAuthLog.trim().slice(-400) || 'Google giriş linki alına bilmədi.'
+                    error: detail || `Google giriş linki alına bilmədi (kod: ${code}).`
                 });
             }
         });
@@ -333,12 +413,16 @@ function startGoogleOAuth() {
                     status: 'pending'
                 });
             }
+            const detail = activeAuthLog.trim().slice(-320);
+            console.error('[Gemini CLIM] OAuth timeout (40s). Log:', detail);
             finish({
                 ok: false,
-                error: 'Google giriş linki vaxtında alınmadı. Yenidən cəhd edin və ya API açarı istifadə edin.',
-                detail: activeAuthLog.trim().slice(-300)
+                error: detail
+                    ? `Google giriş linki alınmadı: ${detail}`
+                    : 'Google giriş linki vaxtında alınmadı (40s). Yenidən cəhd edin və ya API açarı istifadə edin.',
+                detail
             });
-        }, 12000);
+        }, 40000);
     });
 }
 
