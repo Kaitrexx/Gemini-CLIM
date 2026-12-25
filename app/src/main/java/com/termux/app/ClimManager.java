@@ -12,6 +12,13 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.Settings;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.provider.MediaStore;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -449,6 +456,85 @@ public class ClimManager {
         @JavascriptInterface
         public void retrySetup() {
             triggerSetupScriptAsync();
+        }
+
+        @JavascriptInterface
+        public String getSetupLogTail() {
+            try {
+                File logFile = new File(getBackendDir(), "clim.log");
+                if (!logFile.exists()) return "";
+                String full = readTextFile(logFile);
+                if (full.length() > 12000) {
+                    full = "...\n" + full.substring(full.length() - 12000);
+                }
+                return full;
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public String exportSetupLogToDownloads() {
+            try {
+                File backendDir = getBackendDir();
+                File logFile = new File(backendDir, "clim.log");
+                File statusFile = new File(backendDir, "setup_status.json");
+
+                StringBuilder sb = new StringBuilder();
+                String ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+                sb.append("=== Gemini CLIM Setup Log ===\n");
+                sb.append("Timestamp: ").append(ts).append("\n");
+                sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
+                  .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT).append(")\n");
+                if (statusFile.exists()) {
+                    sb.append("Status JSON: ").append(readTextFile(statusFile).trim()).append("\n");
+                }
+                sb.append("\n--- clim.log ---\n");
+                if (logFile.exists()) {
+                    String content = readTextFile(logFile);
+                    if (content.isEmpty()) {
+                        sb.append("(clim.log boşdur)\n");
+                    } else {
+                        sb.append(content);
+                    }
+                } else {
+                    sb.append("(clim.log hələ yaradılmayıb)\n");
+                }
+
+                byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
+                String fileName = "gemini-clim-log-" +
+                        new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".txt";
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    ContentResolver resolver = activity.getContentResolver();
+                    Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri != null) {
+                        try (OutputStream os = resolver.openOutputStream(uri)) {
+                            if (os != null) {
+                                os.write(data);
+                                os.flush();
+                                return "{\"ok\":true,\"path\":\"Download/" + fileName + "\"}";
+                            }
+                        }
+                    }
+                }
+
+                File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!downloadsDir.exists()) downloadsDir.mkdirs();
+                File outFile = new File(downloadsDir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(outFile, false)) {
+                    fos.write(data);
+                    fos.flush();
+                }
+                return "{\"ok\":true,\"path\":\"Download/" + fileName + "\"}";
+            } catch (Exception e) {
+                String msg = e.getMessage() != null ? e.getMessage().replace("\"", "'").replace("\n", " ") : "Unknown error";
+                return "{\"ok\":false,\"error\":\"" + msg + "\"}";
+            }
         }
 
         @JavascriptInterface

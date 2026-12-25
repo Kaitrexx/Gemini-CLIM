@@ -1550,6 +1550,62 @@ button {
   font-family: var(--font-mono);
 }
 
+.setup-log-wrap {
+  width: 100%;
+  margin-top: 4px;
+  border-radius: 12px;
+  background: rgba(8, 10, 15, 0.9);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  text-align: left;
+}
+
+.setup-log-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.setup-log-export-btn {
+  font-size: 11px;
+  font-weight: 500;
+  color: #93c5fd;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(96, 165, 250, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.25);
+}
+
+.setup-log-export-btn:active {
+  opacity: 0.8;
+}
+
+.setup-log-box {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 112px;
+  overflow-y: auto;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.42;
+  color: #b8c2d6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.setup-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .overlay-error {
   width: 100%;
   padding: 10px 13px;

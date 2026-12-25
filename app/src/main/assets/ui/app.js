@@ -68,8 +68,11 @@ const el = {
   setupStageBadge: document.getElementById('setupStageBadge'),
   setupProgressFill: document.getElementById('setupProgressFill'),
   setupPercentText: document.getElementById('setupPercentText'),
+  setupLogBox: document.getElementById('setupLogBox'),
+  setupLogExportBtn: document.getElementById('setupLogExportBtn'),
   setupErrorBox: document.getElementById('setupErrorBox'),
   retrySetupBtn: document.getElementById('retrySetupBtn'),
+  downloadLogBtn: document.getElementById('downloadLogBtn'),
 
   authOverlay: document.getElementById('authOverlay'),
   googleSignInBtn: document.getElementById('googleSignInBtn'),
@@ -144,6 +147,28 @@ function triggerNativeRetrySetup() {
   if (window.AndroidBridge && typeof window.AndroidBridge.retrySetup === 'function') {
     window.AndroidBridge.retrySetup();
   }
+}
+
+function readNativeSetupLog() {
+  try {
+    if (window.AndroidBridge && typeof window.AndroidBridge.getSetupLogTail === 'function') {
+      return window.AndroidBridge.getSetupLogTail() || '';
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function exportNativeSetupLog() {
+  try {
+    if (window.AndroidBridge && typeof window.AndroidBridge.exportSetupLogToDownloads === 'function') {
+      return JSON.parse(window.AndroidBridge.exportSetupLogToDownloads());
+    }
+  } catch (err) {
+    return { ok: false, error: err.message || 'Export xətası' };
+  }
+  return { ok: false, error: 'Android bridge aktiv deyil' };
 }
 
 function openExternalBrowser(url) {
@@ -421,6 +446,7 @@ function renderSetupStatus(statusObj) {
   const isErr = stage === 'error';
   el.setupErrorBox.classList.toggle('hidden', !isErr);
   el.retrySetupBtn.classList.toggle('hidden', !isErr);
+  if (el.downloadLogBtn) el.downloadLogBtn.classList.toggle('hidden', !isErr);
   if (isErr) {
     el.setupErrorBox.textContent = errMsg || 'Quraşdırma yarımçıq qaldı. İnterneti yoxlayıb yenidən cəhd edin.';
   }
@@ -439,15 +465,39 @@ function hideSetupOverlay() {
   }
 }
 
+function refreshSetupLogView() {
+  if (!el.setupLogBox) return;
+  const logText = readNativeSetupLog();
+  if (!logText) return;
+  const nearBottom = (el.setupLogBox.scrollHeight - el.setupLogBox.scrollTop - el.setupLogBox.clientHeight) < 32;
+  if (el.setupLogBox.textContent !== logText) {
+    el.setupLogBox.textContent = logText;
+    if (nearBottom) {
+      el.setupLogBox.scrollTop = el.setupLogBox.scrollHeight;
+    }
+  }
+}
+
+function handleExportSetupLog() {
+  const res = exportNativeSetupLog();
+  if (res && res.ok) {
+    showToast(`Log endirildi: ${res.path}`);
+  } else {
+    showToast(`Log endirilə bilmədi: ${(res && res.error) || 'xəta'}`);
+  }
+}
+
 function startSetupPolling() {
   showSetupOverlay();
   const initialStatus = readNativeSetupStatus();
   if (initialStatus) renderSetupStatus(initialStatus);
+  refreshSetupLogView();
 
   if (setupPollTimer) clearInterval(setupPollTimer);
   setupPollTimer = setInterval(async () => {
     const st = readNativeSetupStatus();
     if (st) renderSetupStatus(st);
+    refreshSetupLogView();
 
     try {
       const statsData = await api.getStats(1500);
@@ -1404,10 +1454,11 @@ function bindEvents() {
     updateGreeting();
   });
 
-  // Setup Wizard Retry
+  // Setup Wizard Retry & Log Export
   el.retrySetupBtn.addEventListener('click', () => {
     el.setupErrorBox.classList.add('hidden');
     el.retrySetupBtn.classList.add('hidden');
+    if (el.downloadLogBtn) el.downloadLogBtn.classList.add('hidden');
     renderSetupStatus({
       stage: 'init',
       percent: 5,
@@ -1416,6 +1467,13 @@ function bindEvents() {
     });
     triggerNativeRetrySetup();
   });
+
+  if (el.downloadLogBtn) {
+    el.downloadLogBtn.addEventListener('click', handleExportSetupLog);
+  }
+  if (el.setupLogExportBtn) {
+    el.setupLogExportBtn.addEventListener('click', handleExportSetupLog);
+  }
 
   // Google OAuth Sign-In
   el.googleSignInBtn.addEventListener('click', async () => {

@@ -89,7 +89,8 @@ if [ ! -f "$MARKER" ] || ! node -v >/dev/null 2>&1 || ! command -v gemini >/dev/
         CURRENT_STEP="install_node"
         write_status "install_node" 55 "Node.js LTS və alətlər quraşdırılır..." ""
         echo "[Gemini CLIM] Node.js LTS quraşdırılır..."
-        apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts ripgrep
+        apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts
+        apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" ripgrep || true
     fi
 
     if ! command -v gemini >/dev/null 2>&1; then

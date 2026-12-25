@@ -221,8 +221,19 @@
 
       <p class="overlay-hint">İlk açılışda Node.js və Gemini CLI avtomatik quraşdırılır. Bu proses yalnız bir dəfə aparılır.</p>
 
+      <div id="setupLogWrap" class="setup-log-wrap">
+        <div class="setup-log-header">
+          <span>Quraşdırma logu</span>
+          <button id="setupLogExportBtn" class="setup-log-export-btn" type="button">Logu endir</button>
+        </div>
+        <pre id="setupLogBox" class="setup-log-box">Log gözlənilir...</pre>
+      </div>
+
       <div id="setupErrorBox" class="overlay-error hidden"></div>
-      <button id="retrySetupBtn" class="primary-sheet-btn hidden" type="button">Yenidən cəhd et</button>
+      <div class="setup-actions">
+        <button id="retrySetupBtn" class="primary-sheet-btn hidden" type="button">Yenidən cəhd et</button>
+        <button id="downloadLogBtn" class="secondary-sheet-btn hidden" type="button">Xəta logunu endir (Download)</button>
+      </div>
     </div>
   </div>
 
