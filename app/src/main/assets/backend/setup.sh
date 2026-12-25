@@ -3,8 +3,16 @@ set -eo pipefail
 
 export PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 export PATH="$PREFIX/bin:$HOME/.npm-global/bin:$PATH"
+export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export TMPDIR="${TMPDIR:-$PREFIX/tmp}"
+export LANG="${LANG:-en_US.UTF-8}"
 export DEBIAN_FRONTEND=noninteractive
 export GYP_DEFINES="android_ndk_path=''"
+
+if [ -f "$PREFIX/etc/tls/cert.pem" ]; then
+    export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
+    export CURL_CA_BUNDLE="$PREFIX/etc/tls/cert.pem"
+fi
 
 BACKEND_DIR="$HOME/clim-backend"
 PID_FILE="$BACKEND_DIR/clim.pid"
@@ -12,7 +20,7 @@ STATUS_FILE="$BACKEND_DIR/setup_status.json"
 LOG_FILE="$BACKEND_DIR/clim.log"
 MARKER="$HOME/.clim_setup_done"
 
-mkdir -p "$BACKEND_DIR"
+mkdir -p "$BACKEND_DIR" "$TMPDIR"
 
 json_escape() {
     local s="$1"
@@ -43,7 +51,7 @@ on_error() {
     rm -f "$PID_FILE"
     local last_err=""
     if [ -f "$LOG_FILE" ]; then
-        last_err=$(tail -n 6 "$LOG_FILE" 2>/dev/null | tr '\n' ' ' | cut -c1-260 || true)
+        last_err=$(tail -n 6 "$LOG_FILE" 2>/dev/null | tr '\n' ' ' | cut -c1-420 || true)
     fi
     if [ -z "$last_err" ]; then
         last_err="Exit code: $exit_code"
@@ -62,22 +70,31 @@ if [ -f "$PID_FILE" ]; then
 fi
 echo $$ > "$PID_FILE"
 
-if [ ! -f "$MARKER" ] || ! command -v node >/dev/null 2>&1 || ! command -v gemini >/dev/null 2>&1; then
-    CURRENT_STEP="apt_update"
-    write_status "apt_update" 18 "Paket mənbələri yenilənir..." ""
-    echo "[Gemini CLIM] Paket mənbələri yenilənir..."
-    pkg update -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
+if [ ! -f "$MARKER" ] || ! node -v >/dev/null 2>&1 || ! command -v gemini >/dev/null 2>&1; then
+    # Rəsmi sürətli Cloudflare CDN reposunu sabitlə (pkg-nin mirror testi bəzən "bad" xətası verir)
+    mkdir -p "$PREFIX/etc/apt"
+    printf 'deb https://packages-cf.termux.dev/apt/termux-main stable main\n' > "$PREFIX/etc/apt/sources.list"
 
-    if ! command -v node >/dev/null 2>&1; then
+    CURRENT_STEP="apt_update"
+    write_status "apt_update" 15 "Paket mənbələri yenilənir..." ""
+    echo "[Gemini CLIM] apt-get update..."
+    apt-get update -y
+
+    CURRENT_STEP="apt_upgrade"
+    write_status "apt_update" 32 "Sistem kitabxanaları yenilənir..." ""
+    echo "[Gemini CLIM] apt-get upgrade..."
+    apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
+
+    if ! node -v >/dev/null 2>&1; then
         CURRENT_STEP="install_node"
-        write_status "install_node" 44 "Node.js LTS və alətlər quraşdırılır..." ""
+        write_status "install_node" 55 "Node.js LTS və alətlər quraşdırılır..." ""
         echo "[Gemini CLIM] Node.js LTS quraşdırılır..."
-        pkg install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts ripgrep
+        apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts ripgrep
     fi
 
     if ! command -v gemini >/dev/null 2>&1; then
         CURRENT_STEP="install_cli"
-        write_status "install_cli" 72 "Google Gemini CLI quraşdırılır..." ""
+        write_status "install_cli" 75 "Google Gemini CLI quraşdırılır..." ""
         echo "[Gemini CLIM] @google/gemini-cli quraşdırılır (--ignore-scripts)..."
 
         # Android/Termux-da node-gyp android_ndk_path xətasının qarşısını al
@@ -88,7 +105,7 @@ if [ ! -f "$MARKER" ] || ! command -v node >/dev/null 2>&1 || ! command -v gemin
         npm install -g @google/gemini-cli --ignore-scripts --no-audit --no-fund
     fi
 
-    apt clean || true
+    apt-get clean || true
     npm cache clean --force || true
     touch "$MARKER"
     echo "[Gemini CLIM] Quraşdırma tamamlandı!"
