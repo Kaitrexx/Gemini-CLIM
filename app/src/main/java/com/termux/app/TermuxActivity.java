@@ -279,8 +279,19 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         TermuxUtils.sendTermuxOpenedBroadcast(this);
 
         // Attach Gemini CLIM backend and WebView UI overlay
-        ClimManager climManager = new ClimManager(this);
-        climManager.attach();
+        mClimManager = new ClimManager(this);
+        mClimManager.attach();
+    }
+
+    private ClimManager mClimManager;
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (mClimManager != null) {
+            mClimManager.handleIntent(intent);
+        }
     }
 
     @Override

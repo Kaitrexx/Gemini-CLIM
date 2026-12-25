@@ -25,11 +25,13 @@ jobs:
       - name: Gemini CLIM APK yığ (arm64-v8a)
         env:
           TERMUX_PACKAGE_VARIANT: apt-android-7
+          CLIM_VERSION_CODE: ${{ 118 + github.run_number }}
+          CLIM_VERSION_NAME: 1.0.${{ github.run_number }}
         run: ./gradlew assembleDebug -PTERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS=1
 
       - name: APK faylını yüklə (Artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: Gemini-CLIM-APK
+          name: Gemini-CLIM-APK-v${{ github.run_number }}
           path: app/build/outputs/apk/debug/*arm64-v8a*.apk
           if-no-files-found: error

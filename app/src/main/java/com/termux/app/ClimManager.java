@@ -1,12 +1,17 @@
 package com.termux.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Color;
 import android.graphics.Rect;
-import android.graphics.drawable.GradientDrawable;
-import android.view.Gravity;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -16,9 +21,10 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.FrameLayout;
 
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -32,18 +38,23 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 public class ClimManager {
+
+    private static final int REQ_STORAGE_PERMISSION = 4102;
 
     private final Activity activity;
     private FrameLayout climContainer;
     private WebView webView;
-    private Button returnToUiBtn;
 
     private int lastPadLeft = -1;
     private int lastPadTop = -1;
     private int lastPadRight = -1;
     private int lastPadBottom = -1;
+    private boolean storagePromptedThisSession = false;
+    private boolean webPageReady = false;
+    private String pendingShortcutAction = null;
     private ViewTreeObserver.OnGlobalLayoutListener globalLayoutListener;
 
     public ClimManager(Activity activity) {
@@ -53,6 +64,37 @@ public class ClimManager {
     public void attach() {
         setupBackendFiles();
         setupUiOverlay();
+        handleIntent(activity.getIntent());
+        if (climContainer != null) {
+            climContainer.postDelayed(this::requestStoragePermissionIfNeeded, 700);
+        }
+    }
+
+    public void handleIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getStringExtra("clim_shortcut_action");
+        if (action == null || action.trim().isEmpty()) return;
+        intent.removeExtra("clim_shortcut_action");
+        pendingShortcutAction = action.trim();
+        dispatchPendingShortcut();
+    }
+
+    private void dispatchPendingShortcut() {
+        if (!webPageReady || pendingShortcutAction == null || webView == null) return;
+        final String action = pendingShortcutAction.replace("'", "");
+        pendingShortcutAction = null;
+        webView.post(() -> webView.evaluateJavascript(
+                "if (typeof window.climHandleShortcut === 'function') { window.climHandleShortcut('" + action + "'); }",
+                null
+        ));
+    }
+
+    private File getBackendDir() {
+        File homeDir = new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
+        if (!homeDir.exists()) homeDir.mkdirs();
+        File backendDir = new File(homeDir, "clim-backend");
+        if (!backendDir.exists()) backendDir.mkdirs();
+        return backendDir;
     }
 
     private void setupBackendFiles() {
@@ -60,8 +102,7 @@ public class ClimManager {
             File homeDir = new File(TermuxConstants.TERMUX_HOME_DIR_PATH);
             if (!homeDir.exists()) homeDir.mkdirs();
 
-            File backendDir = new File(homeDir, "clim-backend");
-            if (!backendDir.exists()) backendDir.mkdirs();
+            File backendDir = getBackendDir();
 
             copyAssetTextLF("backend/setup.sh", new File(backendDir, "setup.sh"));
             copyAssetTextLF("backend/bridge.js", new File(backendDir, "bridge.js"));
@@ -138,6 +179,95 @@ public class ClimManager {
         }
     }
 
+    private boolean hasStoragePermissionInternal() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            int read = ContextCompat.checkSelfPermission(activity, Manifest.permission.READ_EXTERNAL_STORAGE);
+            int write = ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE);
+            return read == PackageManager.PERMISSION_GRANTED && write == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void requestStoragePermissionIfNeeded() {
+        if (storagePromptedThisSession) return;
+        if (hasStoragePermissionInternal()) return;
+        storagePromptedThisSession = true;
+        launchStoragePermissionPrompt();
+    }
+
+    private void launchStoragePermissionPrompt() {
+        activity.runOnUiThread(() -> {
+            if (hasStoragePermissionInternal()) return;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                    intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                    activity.startActivity(intent);
+                } catch (Exception e) {
+                    try {
+                        Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                        activity.startActivity(fallback);
+                    } catch (Exception ignored) {
+                        // ignore if settings unavailable
+                    }
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                ActivityCompat.requestPermissions(
+                        activity,
+                        new String[]{
+                                Manifest.permission.READ_EXTERNAL_STORAGE,
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        },
+                        REQ_STORAGE_PERMISSION
+                );
+            }
+        });
+    }
+
+    private void triggerSetupScriptAsync() {
+        new Thread(() -> {
+            try {
+                File backendDir = getBackendDir();
+                File pidFile = new File(backendDir, "clim.pid");
+                if (pidFile.exists()) {
+                    pidFile.delete();
+                }
+
+                File statusFile = new File(backendDir, "setup_status.json");
+                writeTextFile(statusFile,
+                        "{\"stage\":\"init\",\"percent\":5,\"message\":\"Quraşdırma yenidən başladılır...\",\"error\":\"\"}\n");
+
+                File bashBin = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "bash");
+                File setupScript = new File(backendDir, "setup.sh");
+                if (!bashBin.exists() || !setupScript.exists()) {
+                    return;
+                }
+
+                ProcessBuilder pb = new ProcessBuilder(bashBin.getAbsolutePath(), setupScript.getAbsolutePath());
+                pb.directory(new File(TermuxConstants.TERMUX_HOME_DIR_PATH));
+                Map<String, String> env = pb.environment();
+                env.put("HOME", TermuxConstants.TERMUX_HOME_DIR_PATH);
+                env.put("PREFIX", TermuxConstants.TERMUX_PREFIX_DIR_PATH);
+                env.put("PATH", TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + ":" +
+                        TermuxConstants.TERMUX_HOME_DIR_PATH + "/.npm-global/bin:/system/bin");
+                env.put("LD_LIBRARY_PATH", TermuxConstants.TERMUX_PREFIX_DIR_PATH + "/lib");
+                env.put("TMPDIR", TermuxConstants.TERMUX_TMP_PREFIX_DIR_PATH);
+                env.put("DEBIAN_FRONTEND", "noninteractive");
+
+                File logFile = new File(backendDir, "clim.log");
+                pb.redirectErrorStream(true);
+                pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile));
+                pb.start();
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }).start();
+    }
+
     private int getStatusBarHeightFallback() {
         int resId = activity.getResources().getIdentifier("status_bar_height", "dimen", "android");
         return resId > 0 ? activity.getResources().getDimensionPixelSize(resId) : 0;
@@ -209,15 +339,6 @@ public class ClimManager {
 
             climContainer.setPadding(padLeft, padTop, padRight, padBottom);
 
-            if (returnToUiBtn != null && returnToUiBtn.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-                FrameLayout.LayoutParams btnParams = (FrameLayout.LayoutParams) returnToUiBtn.getLayoutParams();
-                int targetTopMargin = Math.max(padTop + 16, 48);
-                if (btnParams.topMargin != targetTopMargin) {
-                    btnParams.topMargin = targetTopMargin;
-                    returnToUiBtn.setLayoutParams(btnParams);
-                }
-            }
-
             if (keyboardOpened && webView != null) {
                 webView.post(() -> webView.evaluateJavascript(
                         "window.dispatchEvent(new Event('resize'));", null
@@ -235,7 +356,7 @@ public class ClimManager {
             activity.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
 
-        // 1. Fullscreen container with status bar, notch & keyboard inset handling
+        // Fullscreen container with status bar, notch & keyboard inset handling
         climContainer = new FrameLayout(activity);
         climContainer.setBackgroundColor(Color.parseColor("#06070A"));
         climContainer.setPadding(0, getStatusBarHeightFallback(), 0, 0);
@@ -253,7 +374,14 @@ public class ClimManager {
         settings.setAllowUniversalAccessFromFileURLs(true);
 
         webView.setWebChromeClient(new WebChromeClient());
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                webPageReady = true;
+                dispatchPendingShortcut();
+            }
+        });
         AndroidBridge bridge = new AndroidBridge();
         webView.addJavascriptInterface(bridge, "AndroidBridge");
         webView.addJavascriptInterface(bridge, "Android");
@@ -268,29 +396,6 @@ public class ClimManager {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
-
-        // 2. Floating button to return from Terminal to CLIM UI
-        returnToUiBtn = new Button(activity);
-        returnToUiBtn.setText("CLIM UI");
-        returnToUiBtn.setAllCaps(false);
-        returnToUiBtn.setTextColor(Color.WHITE);
-        returnToUiBtn.setPadding(36, 16, 36, 16);
-
-        GradientDrawable btnBg = new GradientDrawable();
-        btnBg.setColor(Color.parseColor("#2563EB"));
-        btnBg.setCornerRadius(48f);
-        returnToUiBtn.setBackground(btnBg);
-
-        returnToUiBtn.setVisibility(View.GONE);
-        returnToUiBtn.setOnClickListener(v -> showUi());
-
-        FrameLayout.LayoutParams btnParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        btnParams.gravity = Gravity.TOP | Gravity.END;
-        btnParams.setMargins(0, getStatusBarHeightFallback() + 16, 28, 0);
-        root.addView(returnToUiBtn, btnParams);
 
         // Listen for both global layout (keyboard resize) and window insets
         View decorView = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
@@ -323,42 +428,56 @@ public class ClimManager {
         webView.requestFocus();
     }
 
-    public void showTerminal() {
-        activity.runOnUiThread(() -> {
-            if (climContainer != null) climContainer.setVisibility(View.GONE);
-            if (returnToUiBtn != null) {
-                returnToUiBtn.setVisibility(View.VISIBLE);
-                returnToUiBtn.bringToFront();
-            }
-        });
-    }
-
-    public void showUi() {
-        activity.runOnUiThread(() -> {
-            if (climContainer != null) {
-                climContainer.setVisibility(View.VISIBLE);
-                climContainer.bringToFront();
-                climContainer.post(this::updateSafeInsets);
-            }
-            if (returnToUiBtn != null) returnToUiBtn.setVisibility(View.GONE);
-            if (webView != null) webView.requestFocus();
-        });
-    }
-
     public class AndroidBridge {
+
         @JavascriptInterface
-        public void toggleTerminal() {
-            showTerminal();
+        public String getSetupStatus() {
+            try {
+                File statusFile = new File(getBackendDir(), "setup_status.json");
+                if (statusFile.exists()) {
+                    String content = readTextFile(statusFile).trim();
+                    if (!content.isEmpty()) {
+                        return content;
+                    }
+                }
+            } catch (Exception ignored) {
+                // fall back to bootstrap status
+            }
+            return "{\"stage\":\"bootstrap\",\"percent\":8,\"message\":\"Mühit hazırlanır...\",\"error\":\"\"}";
         }
 
         @JavascriptInterface
-        public void openTerminal() {
-            showTerminal();
+        public void retrySetup() {
+            triggerSetupScriptAsync();
         }
 
         @JavascriptInterface
-        public void showUiFromJs() {
-            showUi();
+        public boolean hasStoragePermission() {
+            return hasStoragePermissionInternal();
+        }
+
+        @JavascriptInterface
+        public void requestStoragePermission() {
+            launchStoragePermissionPrompt();
+        }
+
+        @JavascriptInterface
+        public boolean openExternalUrl(String url) {
+            if (url == null) return false;
+            String trimmed = url.trim();
+            if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
+                return false;
+            }
+            activity.runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(intent);
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            });
+            return true;
         }
     }
 }

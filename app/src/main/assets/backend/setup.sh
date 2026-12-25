@@ -1,11 +1,48 @@
 #!/data/data/com.termux/files/usr/bin/bash
-set -e
+set -eo pipefail
+
+export PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+export PATH="$PREFIX/bin:$HOME/.npm-global/bin:$PATH"
+export DEBIAN_FRONTEND=noninteractive
 
 BACKEND_DIR="$HOME/clim-backend"
 PID_FILE="$BACKEND_DIR/clim.pid"
+STATUS_FILE="$BACKEND_DIR/setup_status.json"
 MARKER="$HOME/.clim_setup_done"
 
 mkdir -p "$BACKEND_DIR"
+
+json_escape() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/ }"
+    s="${s//$'\r'/ }"
+    printf '%s' "$s"
+}
+
+write_status() {
+    local stage="$1"
+    local percent="$2"
+    local message="$3"
+    local error_msg="${4:-}"
+    local tmp_file="$STATUS_FILE.tmp.$$"
+    printf '{"stage":"%s","percent":%s,"message":"%s","error":"%s"}\n' \
+        "$(json_escape "$stage")" \
+        "$percent" \
+        "$(json_escape "$message")" \
+        "$(json_escape "$error_msg")" > "$tmp_file"
+    mv -f "$tmp_file" "$STATUS_FILE"
+}
+
+CURRENT_STEP="init"
+on_error() {
+    local exit_code=$?
+    rm -f "$PID_FILE"
+    write_status "error" 0 "Quraşdırma zamanı xəta baş verdi ($CURRENT_STEP)." "Exit code: $exit_code. İnternet bağlantısını yoxlayıb yenidən cəhd edin."
+    exit "$exit_code"
+}
+trap on_error ERR
 
 # Eyni anda iki prosesin işə düşməsinin qarşısını al (pgrep tələb etmir)
 if [ -f "$PID_FILE" ]; then
@@ -16,24 +53,34 @@ if [ -f "$PID_FILE" ]; then
 fi
 echo $$ > "$PID_FILE"
 
-export DEBIAN_FRONTEND=noninteractive
-
 if [ ! -f "$MARKER" ] || ! command -v node >/dev/null 2>&1 || ! command -v gemini >/dev/null 2>&1; then
-    echo "[Gemini CLIM] İlk quraşdırma başlayır..."
-
+    CURRENT_STEP="apt_update"
+    write_status "apt_update" 18 "Paket mənbələri yenilənir..." ""
+    echo "[Gemini CLIM] Paket mənbələri yenilənir..."
     pkg update -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
-    pkg install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts
+
+    if ! command -v node >/dev/null 2>&1; then
+        CURRENT_STEP="install_node"
+        write_status "install_node" 44 "Node.js LTS quraşdırılır..." ""
+        echo "[Gemini CLIM] Node.js LTS quraşdırılır..."
+        pkg install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts
+    fi
 
     if ! command -v gemini >/dev/null 2>&1; then
-        npm install -g @google/gemini-cli
+        CURRENT_STEP="install_cli"
+        write_status "install_cli" 72 "Google Gemini CLI quraşdırılır..." ""
+        echo "[Gemini CLIM] @google/gemini-cli quraşdırılır..."
+        npm install -g @google/gemini-cli --no-audit --no-fund
     fi
 
     apt clean || true
     npm cache clean --force || true
-
     touch "$MARKER"
     echo "[Gemini CLIM] Quraşdırma tamamlandı!"
 fi
 
+CURRENT_STEP="starting_bridge"
+write_status "starting_bridge" 92 "Arxa plan körpüsü işə salınır..." ""
 echo "[Gemini CLIM] Bridge server işə düşür..."
+trap - ERR
 exec node "$BACKEND_DIR/bridge.js"

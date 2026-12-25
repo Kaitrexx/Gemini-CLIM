@@ -13,51 +13,19 @@ const state = {
   cwd: '/sdcard',
   browsingPath: '/sdcard',
   messagesSent: 0,
-  bridgeOnline: true,
+  bridgeOnline: false,
+  authenticated: false,
+  authMethod: null,
+  authAccount: null,
+  lastAuthUrl: null,
   autoApprove: false,
   isSending: false,
   displayName: localStorage.getItem('clim_display_name') || '',
-  logs: [],
   chats: [],
   activeChatId: null,
   pinnedOnly: false,
   searchQuery: '',
   openHistoryMenuId: null
-};
-
-/* Realistic mock filesystem for browser preview */
-const MOCK_FS = {
-  '/sdcard': [
-    { name: 'Projects', isDir: true, path: '/sdcard/Projects' },
-    { name: 'Download', isDir: true, path: '/sdcard/Download' },
-    { name: 'Documents', isDir: true, path: '/sdcard/Documents' },
-    { name: 'notes.md', isDir: false, path: '/sdcard/notes.md' }
-  ],
-  '/sdcard/Projects': [
-    { name: 'Gemini-CLIM', isDir: true, path: '/sdcard/Projects/Gemini-CLIM' },
-    { name: 'weather-app', isDir: true, path: '/sdcard/Projects/weather-app' },
-    { name: 'README.md', isDir: false, path: '/sdcard/Projects/README.md' }
-  ],
-  '/sdcard/Projects/Gemini-CLIM': [
-    { name: 'app', isDir: true, path: '/sdcard/Projects/Gemini-CLIM/app' },
-    { name: 'bridge.js', isDir: false, path: '/sdcard/Projects/Gemini-CLIM/bridge.js' },
-    { name: 'README.md', isDir: false, path: '/sdcard/Projects/Gemini-CLIM/README.md' }
-  ],
-  '/sdcard/Projects/Gemini-CLIM/app': [
-    { name: 'index.html', isDir: false, path: '/sdcard/Projects/Gemini-CLIM/app/index.html' },
-    { name: 'style.css', isDir: false, path: '/sdcard/Projects/Gemini-CLIM/app/style.css' },
-    { name: 'app.js', isDir: false, path: '/sdcard/Projects/Gemini-CLIM/app/app.js' }
-  ],
-  '/sdcard/Projects/weather-app': [
-    { name: 'main.py', isDir: false, path: '/sdcard/Projects/weather-app/main.py' },
-    { name: 'config.json', isDir: false, path: '/sdcard/Projects/weather-app/config.json' }
-  ],
-  '/sdcard/Download': [
-    { name: 'gemini-clim-debug.apk', isDir: false, path: '/sdcard/Download/gemini-clim-debug.apk' }
-  ],
-  '/sdcard/Documents': [
-    { name: 'todo.txt', isDir: false, path: '/sdcard/Documents/todo.txt' }
-  ]
 };
 
 /* ============================================================
@@ -95,6 +63,25 @@ const el = {
   sendIcon: document.querySelector('.send-icon'),
   sendSpinner: document.querySelector('.send-spinner'),
 
+  setupOverlay: document.getElementById('setupOverlay'),
+  setupStageText: document.getElementById('setupStageText'),
+  setupStageBadge: document.getElementById('setupStageBadge'),
+  setupProgressFill: document.getElementById('setupProgressFill'),
+  setupPercentText: document.getElementById('setupPercentText'),
+  setupErrorBox: document.getElementById('setupErrorBox'),
+  retrySetupBtn: document.getElementById('retrySetupBtn'),
+
+  authOverlay: document.getElementById('authOverlay'),
+  googleSignInBtn: document.getElementById('googleSignInBtn'),
+  googleSignInBtnText: document.getElementById('googleSignInBtnText'),
+  oauthPendingBox: document.getElementById('oauthPendingBox'),
+  oauthReopenBtn: document.getElementById('oauthReopenBtn'),
+  oauthCodeInput: document.getElementById('oauthCodeInput'),
+  oauthCodeSubmitBtn: document.getElementById('oauthCodeSubmitBtn'),
+  apiKeyInput: document.getElementById('apiKeyInput'),
+  apiKeySubmitBtn: document.getElementById('apiKeySubmitBtn'),
+  authErrorBox: document.getElementById('authErrorBox'),
+
   sheetBackdrop: document.getElementById('sheetBackdrop'),
   folderSheet: document.getElementById('folderSheet'),
   folderCurrentPath: document.getElementById('folderCurrentPath'),
@@ -114,8 +101,9 @@ const el = {
 
   settingsSheet: document.getElementById('settingsSheet'),
   modeBadgeText: document.getElementById('modeBadgeText'),
+  settingsAccountInfo: document.getElementById('settingsAccountInfo'),
+  settingsLogoutBtn: document.getElementById('settingsLogoutBtn'),
   displayNameInput: document.getElementById('displayNameInput'),
-  terminalToggle: document.getElementById('terminalToggle'),
   settingsNewChatBtn: document.getElementById('settingsNewChatBtn'),
   settingsClearHistoryBtn: document.getElementById('settingsClearHistoryBtn'),
 
@@ -127,173 +115,191 @@ const el = {
   drawerSearchInput: document.getElementById('drawerSearchInput'),
   drawerNewChatBtn: document.getElementById('drawerNewChatBtn'),
   drawerWorkspacesBtn: document.getElementById('drawerWorkspacesBtn'),
-  drawerTerminalBtn: document.getElementById('drawerTerminalBtn'),
   drawerStatsBtn: document.getElementById('drawerStatsBtn'),
   drawerSettingsBtn: document.getElementById('drawerSettingsBtn'),
   drawerHistoryTitle: document.getElementById('drawerHistoryTitle'),
   drawerFilterBtn: document.getElementById('drawerFilterBtn'),
   drawerHistoryList: document.getElementById('drawerHistoryList'),
 
-  terminalOverlay: document.getElementById('terminalOverlay'),
-  terminalLog: document.getElementById('terminalLog'),
-  closeTerminalBtn: document.getElementById('closeTerminalBtn'),
-
   toast: document.getElementById('toast')
 };
 
 /* ============================================================
-   API Layer (MOCK_MODE or Live bridge.js on 127.0.0.1:3000)
+   Native Android Bridge Helpers
    ============================================================ */
 
-function appendLog(line) {
-  const ts = new Date().toTimeString().slice(0, 8);
-  state.logs.push(`[${ts}] ${line}`);
-  if (state.logs.length > 80) state.logs.shift();
-  el.terminalLog.textContent = state.logs.join('\n');
-  el.terminalLog.scrollTop = el.terminalLog.scrollHeight;
+function readNativeSetupStatus() {
+  try {
+    if (window.AndroidBridge && typeof window.AndroidBridge.getSetupStatus === 'function') {
+      const raw = window.AndroidBridge.getSetupStatus();
+      return JSON.parse(raw);
+    }
+  } catch {
+    // ignore parse error
+  }
+  return null;
+}
+
+function triggerNativeRetrySetup() {
+  if (window.AndroidBridge && typeof window.AndroidBridge.retrySetup === 'function') {
+    window.AndroidBridge.retrySetup();
+  }
+}
+
+function openExternalBrowser(url) {
+  if (window.AndroidBridge && typeof window.AndroidBridge.openExternalUrl === 'function') {
+    return window.AndroidBridge.openExternalUrl(url);
+  }
+  window.open(url, '_blank');
+  return true;
+}
+
+function hasNativeStoragePermission() {
+  if (window.AndroidBridge && typeof window.AndroidBridge.hasStoragePermission === 'function') {
+    try {
+      return Boolean(window.AndroidBridge.hasStoragePermission());
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+function requestNativeStoragePermission() {
+  if (window.AndroidBridge && typeof window.AndroidBridge.requestStoragePermission === 'function') {
+    window.AndroidBridge.requestStoragePermission();
+  }
+}
+
+/* ============================================================
+   API Layer (Live bridge.js on 127.0.0.1:3000)
+   ============================================================ */
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const api = {
   async getModels() {
-    if (MOCK_MODE) {
-      appendLog('MOCK GET /api/models -> 200');
-      return { current: state.currentModel, models: state.models };
-    }
-    const res = await fetch(`${BRIDGE_URL}/api/models`);
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/models`, {}, 5000);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    appendLog(`GET /api/models -> ${data.current}`);
-    return data;
+    return await res.json();
   },
 
   async setModel(model) {
-    if (MOCK_MODE) {
-      state.currentModel = model;
-      appendLog(`MOCK POST /api/model { model: "${model}" } -> 200`);
-      return { ok: true, current: model };
-    }
-    const res = await fetch(`${BRIDGE_URL}/api/model`, {
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/model`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model })
-    });
+    }, 5000);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    appendLog(`POST /api/model -> ${data.current}`);
-    return data;
+    return await res.json();
   },
 
   async getFiles(targetPath) {
-    if (MOCK_MODE) {
-      const items = MOCK_FS[targetPath] || [];
-      appendLog(`MOCK GET /api/files?path=${targetPath} (${items.length} items)`);
-      return { path: targetPath, items };
-    }
-    const res = await fetch(`${BRIDGE_URL}/api/files?path=${encodeURIComponent(targetPath)}`);
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/files?path=${encodeURIComponent(targetPath)}`, {}, 6000);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    appendLog(`GET /api/files?path=${targetPath} -> ${data.items.length} items`);
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
     return data;
   },
 
-  async getStats() {
-    if (MOCK_MODE) {
-      appendLog('MOCK GET /api/stats -> 200');
-      return {
-        model: state.currentModel,
-        messagesSent: state.messagesSent,
-        status: 'online'
-      };
-    }
-    const res = await fetch(`${BRIDGE_URL}/api/stats`);
+  async getStats(timeoutMs = 2000) {
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/stats`, {}, timeoutMs);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  },
+
+  async getAuthStatus() {
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/auth/status`, {}, 4000);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  },
+
+  async startGoogleAuth() {
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/auth/google/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    }, 16000);
     const data = await res.json();
-    appendLog(`GET /api/stats -> ${data.status}, msgs=${data.messagesSent}`);
+    if (!res.ok && !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  },
+
+  async submitGoogleCode(code) {
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/auth/google/code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    }, 10000);
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  },
+
+  async saveApiKey(apiKey) {
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/auth/apikey`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey })
+    }, 6000);
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  },
+
+  async logout() {
+    const res = await fetchWithTimeout(`${BRIDGE_URL}/api/auth/logout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    }, 6000);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   },
 
   async sendChat(message, cwd) {
-    if (MOCK_MODE) {
-      appendLog(`MOCK POST /api/chat cwd="${cwd}" model="${state.currentModel}"`);
-      await sleep(750);
-      state.messagesSent++;
-      return buildMockReply(message, cwd);
-    }
-    appendLog(`POST /api/chat -> cwd="${cwd}"`);
     const res = await fetch(`${BRIDGE_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, cwd })
+      body: JSON.stringify({
+        message,
+        cwd,
+        autoApprove: state.autoApprove
+      })
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
     state.messagesSent++;
-    appendLog(`POST /api/chat <- exitCode=${data.exitCode}`);
     return data;
   }
 };
 
-function buildMockReply(message, cwd) {
-  const lower = message.toLowerCase();
-
-  if (lower.includes('diff') || lower.includes('fix') || lower.includes('edit') || lower.includes('refactor')) {
-    return {
-      reply:
-        `I inspected **${cwd}** with \`${state.currentModel}\` and prepared a clean update for \`bridge.js\`:\n\n` +
-        '```js\n' +
-        'const PORT = process.env.PORT || 3000;\n' +
-        'server.listen(PORT, "127.0.0.1", () => {\n' +
-        '  console.log(`[Gemini CLIM] Ready on :${PORT}`);\n' +
-        '});\n' +
-        '```\n\n' +
-        'Review the proposed file change below and tap **Approve** to apply it.',
-      exitCode: 0,
-      mockDiff: {
-        file: `${cwd}/bridge.js`,
-        lines: [
-          { type: 'ctx', text: '  const { spawn } = require("child_process");' },
-          { type: 'del', text: '- const PORT = 3000;' },
-          { type: 'add', text: '+ const PORT = process.env.PORT || 3000;' },
-          { type: 'ctx', text: '  let currentModel = "gemini-2.5-pro";' }
-        ]
-      }
-    };
-  }
-
-  if (lower.includes('file') || lower.includes('ls') || lower.includes('folder') || lower.includes('inspect')) {
-    const items = MOCK_FS[cwd] || [];
-    const list = items.length
-      ? items.map(i => `- ${i.isDir ? '**' + i.name + '/**' : '`' + i.name + '`'}`).join('\n')
-      : '- *(empty folder)*';
-    return {
-      reply: `Contents of \`${cwd}\`:\n\n${list}\n\nTell me which file you want to read or edit.`,
-      exitCode: 0
-    };
-  }
-
-  return {
-    reply:
-      `Running in **Mock Preview** inside \`${cwd}\` using \`${state.currentModel}\`.\n\n` +
-      `You asked:\n> ${message}\n\n` +
-      `When \`MOCK_MODE = false\`, this prompt is sent directly to \`POST http://127.0.0.1:3000/api/chat\` and executed by \`gemini -m ${state.currentModel}\`.`,
-    exitCode: 0
-  };
-}
-
 /* ============================================================
    UI Helpers
    ============================================================ */
-
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
 
 let toastTimer = null;
 function showToast(text) {
   el.toast.textContent = text;
   el.toast.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.toast.classList.add('hidden'), 2200);
+  toastTimer = setTimeout(() => el.toast.classList.add('hidden'), 2400);
 }
 
 function updateGreeting() {
@@ -307,7 +313,6 @@ function updateGreeting() {
 }
 
 function formatModelLabel(modelId) {
-  // e.g. "gemini-2.5-pro" -> { primary: "Gemini 2.5", tier: "Pro" }
   const parts = modelId.split('-');
   if (parts.length >= 3 && parts[0].toLowerCase() === 'gemini') {
     const tier = parts.slice(2).map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(' ');
@@ -325,33 +330,36 @@ function formatFolderShort(fullPath) {
 }
 
 function syncChrome() {
-  // Model pill
   const { primary, tier } = formatModelLabel(state.currentModel);
   el.modelNamePrimary.textContent = primary;
   el.modelNameTier.textContent = tier;
 
-  // Folder pill
   el.folderPillLabel.textContent = formatFolderShort(state.cwd);
   el.folderPillBtn.title = state.cwd;
   el.topContextText.textContent = formatFolderShort(state.cwd);
 
-  // Stats pill
   const msgWord = state.messagesSent === 1 ? 'msg' : 'msgs';
   el.statsPillLabel.textContent = `Stats · ${state.messagesSent} ${msgWord}`;
 
-  // Status dots
   const dotClass = state.bridgeOnline ? 'online' : 'offline';
   el.statsPillDot.className = `status-dot ${dotClass}`;
   el.topStatusDot.className = `status-dot ${dotClass}`;
 
-  // Shield button
   el.shieldBtn.classList.toggle('active', state.autoApprove);
   el.shieldBtn.title = state.autoApprove ? 'Auto-approve edits (ON)' : 'Ask before edits';
 
-  // Settings mode badge
-  el.modeBadgeText.textContent = MOCK_MODE
-    ? 'Mock Preview Mode (Browser)'
-    : `Connected · ${BRIDGE_URL}`;
+  el.modeBadgeText.textContent = state.bridgeOnline
+    ? 'Gemini CLI Engine · Online'
+    : 'Gemini CLI Engine · Starting...';
+
+  if (state.authenticated) {
+    const label = state.authMethod === 'google'
+      ? `Google (${state.authAccount || 'Qoşuludur'})`
+      : `API Key (${state.authAccount || 'Aktiv'})`;
+    el.settingsAccountInfo.textContent = label;
+  } else {
+    el.settingsAccountInfo.textContent = 'Giriş edilməyib';
+  }
 }
 
 function setChatActive(active) {
@@ -382,6 +390,171 @@ function scrollToBottom() {
 }
 
 /* ============================================================
+   Setup Wizard Flow
+   ============================================================ */
+
+const STAGE_LABELS = {
+  bootstrap: 'Mühərrik hazırlanır',
+  init: 'Başladılır',
+  apt_update: 'Mənbələr yenilənir',
+  install_node: 'Node.js LTS',
+  install_cli: 'Gemini CLI',
+  starting_bridge: 'Körpü qoşulur',
+  ready: 'Hazırdır',
+  error: 'Xəta'
+};
+
+let setupPollTimer = null;
+
+function renderSetupStatus(statusObj) {
+  if (!statusObj) return;
+  const stage = statusObj.stage || 'init';
+  const percent = Math.max(0, Math.min(100, Number(statusObj.percent) || 0));
+  const message = statusObj.message || 'Hazırlanır...';
+  const errMsg = statusObj.error || '';
+
+  el.setupStageText.textContent = message;
+  el.setupStageBadge.textContent = STAGE_LABELS[stage] || stage;
+  el.setupProgressFill.style.width = `${percent}%`;
+  el.setupPercentText.textContent = `${percent}%`;
+
+  const isErr = stage === 'error';
+  el.setupErrorBox.classList.toggle('hidden', !isErr);
+  el.retrySetupBtn.classList.toggle('hidden', !isErr);
+  if (isErr) {
+    el.setupErrorBox.textContent = errMsg || 'Quraşdırma yarımçıq qaldı. İnterneti yoxlayıb yenidən cəhd edin.';
+  }
+}
+
+function showSetupOverlay() {
+  el.setupOverlay.classList.remove('hidden');
+  el.authOverlay.classList.add('hidden');
+}
+
+function hideSetupOverlay() {
+  el.setupOverlay.classList.add('hidden');
+  if (setupPollTimer) {
+    clearInterval(setupPollTimer);
+    setupPollTimer = null;
+  }
+}
+
+function startSetupPolling() {
+  showSetupOverlay();
+  const initialStatus = readNativeSetupStatus();
+  if (initialStatus) renderSetupStatus(initialStatus);
+
+  if (setupPollTimer) clearInterval(setupPollTimer);
+  setupPollTimer = setInterval(async () => {
+    const st = readNativeSetupStatus();
+    if (st) renderSetupStatus(st);
+
+    try {
+      const statsData = await api.getStats(1500);
+      if (statsData && statsData.status === 'online') {
+        renderSetupStatus({ stage: 'ready', percent: 100, message: 'Gemini CLIM hazırdır!', error: '' });
+        state.bridgeOnline = true;
+        if (typeof statsData.messagesSent === 'number') state.messagesSent = statsData.messagesSent;
+        if (statsData.model) state.currentModel = statsData.model;
+        setTimeout(async () => {
+          hideSetupOverlay();
+          await onBridgeReady();
+        }, 350);
+      }
+    } catch {
+      // Bridge still installing/starting
+    }
+  }, 1200);
+}
+
+/* ============================================================
+   Authentication Flow (Google OAuth + Optional API Key)
+   ============================================================ */
+
+let authPollTimer = null;
+
+function showAuthError(msg) {
+  if (!msg) {
+    el.authErrorBox.classList.add('hidden');
+    el.authErrorBox.textContent = '';
+    return;
+  }
+  el.authErrorBox.textContent = msg;
+  el.authErrorBox.classList.remove('hidden');
+}
+
+function showAuthOverlay() {
+  el.authOverlay.classList.remove('hidden');
+  showAuthError('');
+}
+
+function hideAuthOverlay() {
+  el.authOverlay.classList.add('hidden');
+  el.oauthPendingBox.classList.add('hidden');
+  showAuthError('');
+  stopAuthPolling();
+}
+
+function stopAuthPolling() {
+  if (authPollTimer) {
+    clearInterval(authPollTimer);
+    authPollTimer = null;
+  }
+}
+
+function startAuthPolling() {
+  stopAuthPolling();
+  authPollTimer = setInterval(async () => {
+    try {
+      const st = await api.getAuthStatus();
+      if (st.authenticated) {
+        applyAuthState(st);
+        hideAuthOverlay();
+        showToast('Google hesabı ilə giriş tamamlandı');
+        await loadBridgeMetadata();
+      }
+    } catch {
+      // ignore transient error
+    }
+  }, 2000);
+}
+
+function applyAuthState(authData) {
+  state.authenticated = Boolean(authData && authData.authenticated);
+  state.authMethod = authData ? authData.method : null;
+  state.authAccount = authData ? authData.account : null;
+  syncChrome();
+}
+
+async function onBridgeReady() {
+  try {
+    const authData = await api.getAuthStatus();
+    applyAuthState(authData);
+    if (!state.authenticated) {
+      showAuthOverlay();
+      return;
+    }
+    hideAuthOverlay();
+    await loadBridgeMetadata();
+  } catch {
+    showAuthOverlay();
+  }
+}
+
+async function loadBridgeMetadata() {
+  try {
+    const [modelsData, statsData] = await Promise.all([api.getModels(), api.getStats(3000)]);
+    if (modelsData.models) state.models = modelsData.models;
+    if (modelsData.current) state.currentModel = modelsData.current;
+    if (typeof statsData.messagesSent === 'number') state.messagesSent = statsData.messagesSent;
+    state.bridgeOnline = statsData.status === 'online';
+  } catch {
+    // keep current state
+  }
+  syncChrome();
+}
+
+/* ============================================================
    Markdown Renderer (Safe, Offline, Zero Dependencies)
    ============================================================ */
 
@@ -395,11 +568,8 @@ function escapeHtml(str) {
 
 function renderInlineMarkdown(text) {
   let html = escapeHtml(text);
-  // Inline code
   html = html.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
-  // Bold
   html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  // Italic
   html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
   return html;
 }
@@ -605,7 +775,6 @@ async function handleSend(overrideText) {
 
   closeQuickMenu();
 
-  // Built-in slash shortcuts
   if (text === '/clear') {
     el.promptInput.value = '';
     autoResizeInput();
@@ -655,12 +824,16 @@ async function handleSend(overrideText) {
 
     state.bridgeOnline = true;
   } catch (err) {
-    state.bridgeOnline = false;
-    const errText = err.message || 'Bridge connection error';
+    if (err.status === 401) {
+      state.authenticated = false;
+      showAuthOverlay();
+    } else if (!err.status) {
+      state.bridgeOnline = false;
+    }
+    const errText = err.message || 'Bağlantı xətası';
     pending.body.innerHTML = `<div class="assistant-error">${escapeHtml(errText)}</div>`;
     chat.messages.push({ role: 'error', text: errText, model: state.currentModel });
     saveHistory();
-    appendLog(`ERROR /api/chat: ${err.message}`);
   } finally {
     state.isSending = false;
     syncChrome();
@@ -688,63 +861,10 @@ function loadHistory() {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         state.chats = parsed;
-        return;
       }
     }
   } catch {
     // ignore storage errors
-  }
-
-  if (MOCK_MODE) {
-    const now = Date.now();
-    state.chats = [
-      {
-        id: 'mock-1',
-        title: 'Gemini CLIM Bridge Setup',
-        cwd: '/sdcard/Projects/Gemini-CLIM',
-        pinned: true,
-        updatedAt: now - 1000 * 60 * 15,
-        messages: [
-          { role: 'user', text: 'Check bridge.js endpoints in this project' },
-          {
-            role: 'assistant',
-            model: 'gemini-2.5-pro',
-            text: 'Found **5 endpoints** in `bridge.js` on `127.0.0.1:3000`:\n\n- `GET /api/models`\n- `POST /api/model`\n- `GET /api/files`\n- `GET /api/stats`\n- `POST /api/chat`'
-          }
-        ]
-      },
-      {
-        id: 'mock-2',
-        title: 'Android WebView Dark Theme',
-        cwd: '/sdcard/Projects/Gemini-CLIM/app',
-        pinned: false,
-        updatedAt: now - 1000 * 60 * 90,
-        messages: [
-          { role: 'user', text: 'Optimize CSS safe-area insets for Android WebView' },
-          {
-            role: 'assistant',
-            model: 'gemini-2.5-flash',
-            text: 'Added `viewport-fit=cover` and `env(safe-area-inset-bottom)` so the floating composer clears Android gesture bars cleanly.'
-          }
-        ]
-      },
-      {
-        id: 'mock-3',
-        title: 'Weather App Python Refactor',
-        cwd: '/sdcard/Projects/weather-app',
-        pinned: false,
-        updatedAt: now - 1000 * 60 * 240,
-        messages: [
-          { role: 'user', text: 'Inspect files in weather-app' },
-          {
-            role: 'assistant',
-            model: 'gemini-2.5-pro',
-            text: 'Contents of `/sdcard/Projects/weather-app`:\n\n- `main.py`\n- `config.json`'
-          }
-        ]
-      }
-    ];
-    saveHistory();
   }
 }
 
@@ -979,6 +1099,9 @@ function closeAllSheets() {
 
 /* Folder Picker Sheet */
 async function openFolderSheet() {
+  if (!hasNativeStoragePermission()) {
+    requestNativeStoragePermission();
+  }
   state.browsingPath = state.cwd;
   openSheet(el.folderSheet);
   await loadFolderEntries(state.browsingPath);
@@ -1020,7 +1143,6 @@ async function loadFolderEntries(targetPath) {
         if (item.isDir) {
           loadFolderEntries(item.path);
         } else {
-          // Insert file path into prompt
           const prefix = el.promptInput.value ? el.promptInput.value + ' ' : '';
           el.promptInput.value = `${prefix}${item.path}`;
           autoResizeInput();
@@ -1033,7 +1155,23 @@ async function loadFolderEntries(targetPath) {
       el.folderList.appendChild(btn);
     }
   } catch (err) {
-    el.folderList.innerHTML = `<div class="assistant-error">${escapeHtml(err.message)}</div>`;
+    el.folderList.innerHTML = '';
+    const errDiv = document.createElement('div');
+    errDiv.className = 'assistant-error';
+    errDiv.textContent = err.message;
+    el.folderList.appendChild(errDiv);
+
+    if (err.status === 403) {
+      const permBtn = document.createElement('button');
+      permBtn.type = 'button';
+      permBtn.className = 'secondary-sheet-btn';
+      permBtn.style.marginTop = '8px';
+      permBtn.textContent = 'Yaddaş icazəsi ver';
+      permBtn.addEventListener('click', () => {
+        requestNativeStoragePermission();
+      });
+      el.folderList.appendChild(permBtn);
+    }
   }
 }
 
@@ -1046,8 +1184,8 @@ async function openModelSheet() {
     const data = await api.getModels();
     state.models = data.models || state.models;
     state.currentModel = data.current || state.currentModel;
-  } catch (err) {
-    appendLog(`WARN /api/models: ${err.message}`);
+  } catch {
+    // keep cached models
   }
 
   el.modelList.innerHTML = '';
@@ -1084,7 +1222,7 @@ async function openModelSheet() {
 async function openStatsSheet() {
   openSheet(el.statsSheet);
   try {
-    const data = await api.getStats();
+    const data = await api.getStats(3000);
     state.bridgeOnline = data.status === 'online';
     state.messagesSent = typeof data.messagesSent === 'number' ? data.messagesSent : state.messagesSent;
     state.currentModel = data.model || state.currentModel;
@@ -1149,17 +1287,6 @@ function bindEvents() {
     openFolderSheet();
   });
 
-  el.drawerTerminalBtn.addEventListener('click', () => {
-    closeDrawer();
-    if (window.AndroidBridge && typeof window.AndroidBridge.toggleTerminal === 'function') {
-      window.AndroidBridge.toggleTerminal();
-      return;
-    }
-    const show = el.terminalOverlay.classList.contains('hidden');
-    el.terminalToggle.checked = show;
-    el.terminalOverlay.classList.toggle('hidden', !show);
-  });
-
   el.drawerStatsBtn.addEventListener('click', () => {
     closeDrawer();
     openStatsSheet();
@@ -1168,6 +1295,7 @@ function bindEvents() {
   el.drawerSettingsBtn.addEventListener('click', () => {
     closeDrawer();
     el.displayNameInput.value = state.displayName;
+    syncChrome();
     openSheet(el.settingsSheet);
   });
 
@@ -1199,6 +1327,18 @@ function bindEvents() {
     resetConversation(true);
     closeAllSheets();
     showToast('All chat history cleared');
+  });
+
+  el.settingsLogoutBtn.addEventListener('click', async () => {
+    try {
+      const st = await api.logout();
+      applyAuthState(st);
+      closeAllSheets();
+      showAuthOverlay();
+      showToast('Hesabdan çıxış edildi');
+    } catch (err) {
+      showToast(`Çıxış xətası: ${err.message}`);
+    }
   });
 
   el.navDrawer.addEventListener('click', () => {
@@ -1264,17 +1404,121 @@ function bindEvents() {
     updateGreeting();
   });
 
-  el.terminalToggle.addEventListener('change', () => {
-    const show = el.terminalToggle.checked;
-    el.terminalOverlay.classList.toggle('hidden', !show);
-    if (show && window.AndroidBridge && typeof window.AndroidBridge.toggleTerminal === 'function') {
-      window.AndroidBridge.toggleTerminal();
+  // Setup Wizard Retry
+  el.retrySetupBtn.addEventListener('click', () => {
+    el.setupErrorBox.classList.add('hidden');
+    el.retrySetupBtn.classList.add('hidden');
+    renderSetupStatus({
+      stage: 'init',
+      percent: 5,
+      message: 'Quraşdırma yenidən başladılır...',
+      error: ''
+    });
+    triggerNativeRetrySetup();
+  });
+
+  // Google OAuth Sign-In
+  el.googleSignInBtn.addEventListener('click', async () => {
+    showAuthError('');
+    el.googleSignInBtn.disabled = true;
+    el.googleSignInBtnText.textContent = 'Giriş linki hazırlanır...';
+
+    try {
+      const res = await api.startGoogleAuth();
+      if (res.authenticated) {
+        applyAuthState(res);
+        hideAuthOverlay();
+        showToast('Google hesabı ilə daxil olundu');
+        await loadBridgeMetadata();
+        return;
+      }
+
+      if (res.authUrl) {
+        state.lastAuthUrl = res.authUrl;
+        el.oauthPendingBox.classList.remove('hidden');
+        openExternalBrowser(res.authUrl);
+        startAuthPolling();
+      } else {
+        showAuthError(res.error || 'Google giriş linki tapılmadı.');
+      }
+    } catch (err) {
+      showAuthError(err.message || 'Google girişi başladıla bilmədi.');
+    } finally {
+      el.googleSignInBtn.disabled = false;
+      el.googleSignInBtnText.textContent = 'Google (Gmail) ilə daxil ol';
     }
   });
 
-  el.closeTerminalBtn.addEventListener('click', () => {
-    el.terminalToggle.checked = false;
-    el.terminalOverlay.classList.add('hidden');
+  el.oauthReopenBtn.addEventListener('click', () => {
+    if (state.lastAuthUrl) {
+      openExternalBrowser(state.lastAuthUrl);
+    }
+  });
+
+  el.oauthCodeSubmitBtn.addEventListener('click', async () => {
+    const code = el.oauthCodeInput.value.trim();
+    if (!code) {
+      showAuthError('Təsdiqləmə kodunu daxil edin.');
+      return;
+    }
+    showAuthError('');
+    el.oauthCodeSubmitBtn.disabled = true;
+    try {
+      const res = await api.submitGoogleCode(code);
+      if (res.authenticated) {
+        el.oauthCodeInput.value = '';
+        applyAuthState(res);
+        hideAuthOverlay();
+        showToast('Google hesabı təsdiqləndi');
+        await loadBridgeMetadata();
+      } else {
+        showAuthError(res.error || 'Kod təsdiqlənmədi.');
+      }
+    } catch (err) {
+      showAuthError(err.message || 'Kod göndərilmədi.');
+    } finally {
+      el.oauthCodeSubmitBtn.disabled = false;
+    }
+  });
+
+  // API Key Sign-In
+  el.apiKeySubmitBtn.addEventListener('click', async () => {
+    const apiKey = el.apiKeyInput.value.trim();
+    if (!apiKey) {
+      showAuthError('Gemini API açarını daxil edin.');
+      return;
+    }
+    showAuthError('');
+    el.apiKeySubmitBtn.disabled = true;
+    try {
+      const res = await api.saveApiKey(apiKey);
+      el.apiKeyInput.value = '';
+      applyAuthState(res);
+      hideAuthOverlay();
+      showToast('API açarı yadda saxlanıldı');
+      await loadBridgeMetadata();
+    } catch (err) {
+      showAuthError(err.message || 'API açarı saxlanılmadı.');
+    } finally {
+      el.apiKeySubmitBtn.disabled = false;
+    }
+  });
+
+  // When returning from Chrome OAuth tab, immediately re-check auth status
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'visible' && state.bridgeOnline && !state.authenticated) {
+      try {
+        const st = await api.getAuthStatus();
+        if (st.authenticated) {
+          applyAuthState(st);
+          hideAuthOverlay();
+          showToast('Google hesabı ilə giriş tamamlandı');
+          await loadBridgeMetadata();
+        }
+      } catch {
+        // ignore
+      }
+    }
   });
 
   el.sheetBackdrop.addEventListener('click', closeAllSheets);
@@ -1291,51 +1535,38 @@ async function init() {
   updateSendButton();
   renderDrawerHistory();
 
-  appendLog(`Gemini CLIM UI initialized (${MOCK_MODE ? 'MOCK_MODE' : 'LIVE'})`);
-
   try {
-    const [modelsData, statsData] = await Promise.all([api.getModels(), api.getStats()]);
-    if (modelsData.models) state.models = modelsData.models;
-    if (modelsData.current) state.currentModel = modelsData.current;
-    if (typeof statsData.messagesSent === 'number') state.messagesSent = statsData.messagesSent;
-    state.bridgeOnline = statsData.status === 'online';
-  } catch (err) {
-    state.bridgeOnline = false;
-    appendLog(`Bridge offline: ${err.message}`);
-  }
-
-  syncChrome();
-
-  if (!MOCK_MODE && !state.bridgeOnline) {
-    startBridgeReconnectLoop();
-  }
-}
-
-let reconnectTimer = null;
-function startBridgeReconnectLoop() {
-  if (reconnectTimer) return;
-  reconnectTimer = setInterval(async () => {
-    if (state.bridgeOnline) {
-      clearInterval(reconnectTimer);
-      reconnectTimer = null;
+    const statsData = await api.getStats(1500);
+    if (statsData && statsData.status === 'online') {
+      state.bridgeOnline = true;
+      if (typeof statsData.messagesSent === 'number') state.messagesSent = statsData.messagesSent;
+      if (statsData.model) state.currentModel = statsData.model;
+      hideSetupOverlay();
+      await onBridgeReady();
       return;
     }
-    try {
-      const [modelsData, statsData] = await Promise.all([api.getModels(), api.getStats()]);
-      if (modelsData.models) state.models = modelsData.models;
-      if (modelsData.current) state.currentModel = modelsData.current;
-      if (typeof statsData.messagesSent === 'number') state.messagesSent = statsData.messagesSent;
-      state.bridgeOnline = statsData.status === 'online';
-      syncChrome();
-      if (state.bridgeOnline) {
-        clearInterval(reconnectTimer);
-        reconnectTimer = null;
-        showToast('Gemini CLIM bridge connected');
-      }
-    } catch {
-      // Still starting up (setup.sh / bridge.js)
-    }
-  }, 4000);
+  } catch {
+    // Bridge not online yet -> show Setup Wizard instead of Offline error
+  }
+
+  startSetupPolling();
 }
+
+
+window.climHandleShortcut = function (action) {
+  if (!state.bridgeOnline || !state.authenticated) return;
+  closeDrawer();
+  closeAllSheets();
+  if (action === 'new_chat') {
+    resetConversation();
+    if (el.promptInput) el.promptInput.focus();
+  } else if (action === 'workspace') {
+    openFolderSheet();
+  } else if (action === 'settings') {
+    el.displayNameInput.value = state.displayName;
+    syncChrome();
+    openSheet(el.settingsSheet);
+  }
+};
 
 init();

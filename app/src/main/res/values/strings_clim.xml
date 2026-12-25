@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="clim_shortcut_new_chat">Yeni söhbət</string>
+    <string name="clim_shortcut_workspace">Qovluq seç</string>
+    <string name="clim_shortcut_settings">Ayarlar</string>
+</resources>
