@@ -84,6 +84,7 @@ const el = {
   apiKeyInput: document.getElementById('apiKeyInput'),
   apiKeySubmitBtn: document.getElementById('apiKeySubmitBtn'),
   authErrorBox: document.getElementById('authErrorBox'),
+  authDownloadLogBtn: document.getElementById('authDownloadLogBtn'),
 
   sheetBackdrop: document.getElementById('sheetBackdrop'),
   folderSheet: document.getElementById('folderSheet'),
@@ -527,10 +528,12 @@ function showAuthError(msg) {
   if (!msg) {
     el.authErrorBox.classList.add('hidden');
     el.authErrorBox.textContent = '';
+    if (el.authDownloadLogBtn) el.authDownloadLogBtn.classList.add('hidden');
     return;
   }
   el.authErrorBox.textContent = msg;
   el.authErrorBox.classList.remove('hidden');
+  if (el.authDownloadLogBtn) el.authDownloadLogBtn.classList.remove('hidden');
 }
 
 function showAuthOverlay() {
@@ -1473,6 +1476,9 @@ function bindEvents() {
   }
   if (el.setupLogExportBtn) {
     el.setupLogExportBtn.addEventListener('click', handleExportSetupLog);
+  }
+  if (el.authDownloadLogBtn) {
+    el.authDownloadLogBtn.addEventListener('click', handleExportSetupLog);
   }
 
   // Google OAuth Sign-In

@@ -38,15 +38,27 @@ function stripAnsi(str) {
 
 function buildCliEnv(extraEnv = {}) {
     const basePath = `${PREFIX_DIR}/bin:${HOME_DIR}/.npm-global/bin:${process.env.PATH || ''}`;
+    const certPath = path.join(PREFIX_DIR, 'etc', 'tls', 'cert.pem');
+    const existingNodeOpts = process.env.NODE_OPTIONS || '';
+    const nodeOpts = existingNodeOpts.includes('dns-result-order')
+        ? existingNodeOpts
+        : `${existingNodeOpts} --dns-result-order=ipv4first`.trim();
     const env = {
         ...process.env,
         HOME: HOME_DIR,
         PREFIX: PREFIX_DIR,
         PATH: basePath,
+        LD_LIBRARY_PATH: `${PREFIX_DIR}/lib${process.env.LD_LIBRARY_PATH ? ':' + process.env.LD_LIBRARY_PATH : ''}`,
+        NODE_OPTIONS: nodeOpts,
         NO_COLOR: '1',
         FORCE_COLOR: '0',
         ...extraEnv
     };
+    if (fs.existsSync(certPath)) {
+        env.SSL_CERT_FILE = certPath;
+        env.CURL_CA_BUNDLE = certPath;
+        env.NODE_EXTRA_CA_CERTS = certPath;
+    }
 
     const savedKey = getSavedApiKey();
     if (savedKey && !extraEnv.GEMINI_API_KEY) {
@@ -325,12 +337,12 @@ function startGoogleOAuth() {
                 activeAuthNeedsCode = true;
             }
 
-            // If Gemini CLI shows the interactive auth menu ("Login with Google"), auto-press Enter once
-            if (!autoSelectedMenu && !activeAuthUrl && /login\s+with\s+google|get\s+started/i.test(activeAuthLog) && !activeAuthLog.includes('https://accounts.google.com/')) {
+            // Only auto-press Enter if Gemini CLI is actually showing the interactive auth picker menu
+            if (!autoSelectedMenu && !activeAuthUrl && /use\s+enter\s+to\s+select/i.test(activeAuthLog) && !/authorization\s+code/i.test(activeAuthLog) && !activeAuthLog.includes('https://accounts.google.com/')) {
                 autoSelectedMenu = true;
                 setTimeout(() => {
                     try {
-                        if (activeAuthProc === child && !activeAuthUrl && child.stdin && !child.stdin.destroyed) {
+                        if (activeAuthProc === child && !activeAuthUrl && !/authorization\s+code/i.test(activeAuthLog) && child.stdin && !child.stdin.destroyed) {
                             child.stdin.write('\r');
                         }
                     } catch {
@@ -443,24 +455,27 @@ function submitGoogleAuthCode(code) {
                     account: st.account
                 });
             }
-            // If still waiting after 2.5s and PTY is in raw mode expecting CR, send one CR
-            if (checks === 5 && activeAuthProc && !activeAuthProc.killed && activeAuthProc.stdin && !activeAuthProc.stdin.destroyed) {
-                try {
-                    activeAuthProc.stdin.write('\r');
-                } catch {
-                    // ignore
-                }
-            }
-            if (checks >= 50) {
+            // If the auth process already exited without authenticating, fail immediately with full reason
+            if (!activeAuthProc || activeAuthProc.killed || activeAuthProc.exitCode !== null) {
                 clearInterval(poll);
-                const detail = activeAuthLog.trim().slice(-320);
-                console.error('[Gemini CLIM] Kod təsdiqlənmədi (25s). Log:', detail);
+                const fullLog = activeAuthLog.trim();
+                console.error('[Gemini CLIM] OAuth prosesi xəta ilə dayandı. Tam log:\n' + fullLog);
+                const errLineMatch = fullLog.match(/Failed to authenticate with authorization code:[^\n]+|invalid_grant[^\n]*|EAI_AGAIN[^\n]*|ENOTFOUND[^\n]*|UNABLE_TO_VERIFY[^\n]*|Error:[^\n]+/i);
+                const summary = errLineMatch ? errLineMatch[0] : fullLog.slice(-700);
                 return resolve({
                     ok: false,
                     authenticated: false,
-                    error: detail
-                        ? `Kod təsdiqlənmədi: ${detail}`
-                        : 'Kod təsdiqlənmədi. Kodu düzgün kopyaladığınızdan əmin olun.'
+                    error: summary || 'Kod təsdiqlənmədi. Logu endirib yoxlayın.'
+                });
+            }
+            if (checks >= 50) {
+                clearInterval(poll);
+                const fullLog = activeAuthLog.trim();
+                console.error('[Gemini CLIM] Kod təsdiqlənmədi (25s). Tam log:\n' + fullLog);
+                return resolve({
+                    ok: false,
+                    authenticated: false,
+                    error: fullLog.slice(-700) || 'Kod təsdiqlənmədi. Kodu düzgün kopyaladığınızdan əmin olun.'
                 });
             }
         }, 500);
