@@ -416,9 +416,11 @@ function submitGoogleAuthCode(code) {
             });
         }
 
+        const cleanCode = String(code).trim();
+        console.log('[Gemini CLIM] OAuth kodu PTY-yə ötürülür (uzunluq:', cleanCode.length, ')');
         try {
-            // In a PTY, carriage return (\r) submits the authorization code
-            activeAuthProc.stdin.write(String(code).trim() + '\r');
+            // Send code + newline (works for readline & cooked PTY)
+            activeAuthProc.stdin.write(cleanCode + '\n');
         } catch (err) {
             return resolve({
                 ok: false,
@@ -432,6 +434,7 @@ function submitGoogleAuthCode(code) {
             const st = getAuthStatus();
             if (st.authenticated) {
                 clearInterval(poll);
+                console.log('[Gemini CLIM] Google OAuth uğurla təsdiqləndi:', st.account);
                 stopActiveAuthProc();
                 return resolve({
                     ok: true,
@@ -440,9 +443,18 @@ function submitGoogleAuthCode(code) {
                     account: st.account
                 });
             }
-            if (checks >= 24) {
+            // If still waiting after 2.5s and PTY is in raw mode expecting CR, send one CR
+            if (checks === 5 && activeAuthProc && !activeAuthProc.killed && activeAuthProc.stdin && !activeAuthProc.stdin.destroyed) {
+                try {
+                    activeAuthProc.stdin.write('\r');
+                } catch {
+                    // ignore
+                }
+            }
+            if (checks >= 50) {
                 clearInterval(poll);
-                const detail = activeAuthLog.trim().slice(-240);
+                const detail = activeAuthLog.trim().slice(-320);
+                console.error('[Gemini CLIM] Kod təsdiqlənmədi (25s). Log:', detail);
                 return resolve({
                     ok: false,
                     authenticated: false,
